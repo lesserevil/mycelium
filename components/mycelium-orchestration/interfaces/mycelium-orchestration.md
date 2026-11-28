@@ -21,7 +21,10 @@ inside the `Mycelium.Orchestration` namespace.
   sandbox row (agent or resource subject) to a real gateway sandbox: refuses
   images outside the project's `image_allowlist`, creates the gateway sandbox
   exactly once for an unbound row with `/usr/local/bin/mycelium-supervisor`
-  as the main-process command, records the gateway sandbox name, and
+  as the main-process command, injects the supervisor environment
+  (`MYCELIUM_ENDPOINT` from the `:mycelium_orchestration, :mycelium_endpoint`
+  config — required — and `MYCELIUM_GATEWAY_SANDBOX_NAME` set to the gateway
+  sandbox name it requests), records the gateway sandbox name, and
   refreshes the cached state. Returns `{:ok, sandbox}`.
 - `refresh_sandbox_state/2` — `refresh_sandbox_state(client, sandbox)` reads
   the gateway sandbox and caches the observation through the core domain.
@@ -36,9 +39,10 @@ inside the `Mycelium.Orchestration` namespace.
   sandbox and clears the domain binding; refuses while an `active` connection
   references the subject. Returns `:ok` or `{:error, reason}`.
 - `register_check_in/4` — `register_check_in(sandbox, role, address, opts)`
-  records a supervisor check-in; idempotent for identical input; refuses
-  unknown/unbound sandboxes. `role` is `serve`. Returns `{:ok, assignment}`
-  or `{:error, reason}`.
+  records a supervisor check-in; idempotent for identical input. The sandbox
+  row must already be bound (the service resolves rows by gateway name, so
+  unbound rows never reach this surface). `role` is `serve`. Returns
+  `{:ok, assignment}` or `{:error, reason}`.
 - `pending_assignments/1` — `pending_assignments(sandbox)` returns the dial
   assignments the supervisor should act on:
   `{:ok, [%{"connection" => id, "role" => "dial", "address" => addr}]}`.

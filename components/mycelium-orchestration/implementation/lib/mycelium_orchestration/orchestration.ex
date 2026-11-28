@@ -53,15 +53,35 @@ defmodule Mycelium.Orchestration do
   defp create_gateway_sandbox(client, sandbox) do
     with {:ok, project} <- subject_project(sandbox),
          :ok <- allowlisted?(project, sandbox.image),
+         endpoint when is_binary(endpoint) and endpoint != "" <- mycelium_endpoint(),
+         name <- gateway_name_request(sandbox),
          {:ok, gateway_sandbox} <-
            Openshell.Sandboxes.create(client, @gateway_workspace, %{
              image: sandbox.image,
-             command: @supervisor_command
+             command: @supervisor_command,
+             name: name,
+             environment: %{
+               "MYCELIUM_ENDPOINT" => endpoint,
+               "MYCELIUM_GATEWAY_SANDBOX_NAME" => name
+             }
            }, 30_000),
-         name when is_binary(name) and name != "" <- gateway_sandbox_name(gateway_sandbox) do
-      with {:ok, sandbox} <- Core.bind_sandbox_gateway(sandbox, name, sandbox.image) do
+         gw_name when is_binary(gw_name) and gw_name != "" <-
+           gateway_sandbox_name(gateway_sandbox) do
+      with {:ok, sandbox} <- Core.bind_sandbox_gateway(sandbox, gw_name, sandbox.image) do
         refresh_sandbox_state(client, sandbox)
       end
+    end
+  end
+
+  # The gateway accepts a requested name; Mycelium owns the namespace so the
+  # supervisor can be told its identity before the first poll.
+  defp gateway_name_request(sandbox),
+    do: "mycelium-#{sandbox.subject_type}-#{sandbox.subject_id}"
+
+  defp mycelium_endpoint do
+    case Application.get_env(:mycelium_orchestration, :mycelium_endpoint) do
+      nil -> {:error, "mycelium endpoint is not configured (:mycelium_orchestration, :mycelium_endpoint)"}
+      endpoint -> endpoint
     end
   end
 
@@ -129,8 +149,7 @@ defmodule Mycelium.Orchestration do
          connection_id when is_integer(connection_id) <- opts[:connection],
          {:ok, connection} <- fetch_connection(connection_id),
          :ok <- active?(connection),
-         :ok <- serves_subject?(connection, sandbox),
-         {:ok, _sandbox} <- Core.bind_sandbox_gateway(sandbox, bound_name(sandbox)) do
+         :ok <- serves_subject?(connection, sandbox) do
       Core.set_connection_custody(connection, %{@custody_key => address})
     end
   end

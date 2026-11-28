@@ -1,0 +1,47 @@
+# Sandbox policy for Mycelium-provisioned sandboxes (reference build).
+# Schema: OpenShell policy v1 (docs: Policy Schema Reference).
+# Embedded in the image at /etc/openshell/policy.yaml.
+version: 1
+
+# The image declares a non-root USER; this names the driver's guest account
+# explicitly so the policy is portable across Docker/Podman/VM drivers.
+process:
+  run_as_user: "sandbox"
+  run_as_group: "sandbox"
+
+filesystem_policy:
+  include_workdir: true
+  read_only: [/usr, /lib, /etc]
+  read_write: [/tmp]
+
+network_policies:
+  # The supervisor's check-in/poll traffic to the Mycelium service on the
+  # gateway host. Plain HTTP, so TLS inspection is skipped; the special
+  # hostname resolves (via OpenShell's proxy DNS) to the gateway host.
+  mycelium_endpoint:
+    endpoints:
+      - host: host.openshell.internal
+        port: 4000
+        tls: skip
+    binaries:
+      - path: /usr/bin/curl
+
+  # tailcat fetches its DERP map over HTTPS, then relays tunnels through the
+  # DERP relays (*.ipn.dev) over HTTPS. tls: skip — tailcat terminates TLS
+  # itself (WireGuard over DERP). UDP hole-punching cannot leave the mediated
+  # sandbox, so tunnels run DERP-relayed.
+  tailcat_derpmap:
+    endpoints:
+      - host: tailcat.dev
+        port: 443
+        tls: skip
+    binaries:
+      - path: /usr/local/bin/tailcat
+
+  tailcat_derp:
+    endpoints:
+      - host: "*.ipn.dev"
+        port: 443
+        tls: skip
+    binaries:
+      - path: /usr/local/bin/tailcat

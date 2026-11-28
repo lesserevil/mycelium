@@ -282,7 +282,6 @@ defmodule Openshell.Client do
         e -> {:error, e}
       catch
         :exit, reason -> {:error, {:exit, reason}}
-        :error, reason -> {:error, {:exit, reason}}
       end
 
     case result do
@@ -369,7 +368,8 @@ defmodule Openshell.Client do
         image: spec_value(spec, :image),
         resources: resources_struct(spec_value(spec, :sizing))
       },
-      command: command_list(spec_value(spec, :command))
+      command: command_list(spec_value(spec, :command)),
+      environment: spec_value(spec, :environment) || %{}
     }
   end
 

@@ -8,9 +8,10 @@ package name is `mycelium_service`; every public module lives inside the
 ## Conventions
 
 - This component's own application module (`MyceliumService.Application`)
-  supervises `Mycelium.Core.Repo` and runs `Mycelium.Service.Endpoint` under
-  Bandit; `mix run --no-halt` from the implementation projection is the
-  running Mycelium service.
+  supervises `Mycelium.Core.Repo`, the `GRPC.Client.Supervisor` the gateway
+  client requires, and runs `Mycelium.Service.Endpoint` under Bandit;
+  `mix run --no-halt` from the implementation projection is the running
+  Mycelium service.
 - JSON bodies use string keys; responses are `{"ok": true}` or
   `{"error": {"code": ..., "message": ...}}` with an appropriate HTTP status
   (200 / 400 / 401 / 404).
@@ -55,6 +56,12 @@ poll on an interval; start one `tailcat` listener per serve assignment and
 check in its address; dial each dial assignment; tear down when assignments
 disappear; exit non-zero after a sustained endpoint outage. 0.1 limitation:
 tunnels are stdio pipes (no port forwarding).
+
+The image contract additionally requires the sandbox policy at
+`/etc/openshell/policy.yaml` (the reference one ships at
+`supervisor/policy.yaml`): it allows `/usr/bin/curl` to reach the Mycelium
+endpoint via `host.openshell.internal` and `/usr/local/bin/tailcat` to reach
+`tailcat.dev` and `*.ipn.dev` on 443 with `tls: skip`.
 
 ## Non-goals for 0.1.0
 

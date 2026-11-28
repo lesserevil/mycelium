@@ -10,6 +10,9 @@ defmodule MyceliumService.Application do
   def start(_type, _args) do
     children = [
       Mycelium.Core.Repo,
+      # The gateway client (openshell capability) needs its own client
+      # supervisor running in the host tree.
+      {DynamicSupervisor, name: GRPC.Client.Supervisor},
       {Bandit,
        plug: Mycelium.Service.Endpoint,
        port: Application.get_env(:mycelium_service, :http_port, 4000)}

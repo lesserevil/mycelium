@@ -42,8 +42,10 @@ is `openshell`; every public module lives inside the `Openshell` namespace.
   `{:error, %GRPC.RPCError{status: 5}}` (`GRPC.Status.not_found()`) when absent.
 - `create/4` — `create(client, workspace, spec, timeout)` creates a sandbox from
   `spec` — a map with `:image` (required), `:command` (binary or list of
-  binaries), and optional `:name` (server generates a name when omitted) and
-  `:sizing` (map forwarded as the template's driver resources) — and returns
+  binaries), optional `:name` (server generates a name when omitted), optional
+  `:environment` (map of environment variable names to string values, visible
+  to every process in the sandbox), and optional `:sizing` (map forwarded as
+  the template's driver resources) — and returns
   `{:ok, sandbox}`. Deletion is asynchronous on the gateway: `delete/3` returns
   `{:ok, :deleted}` once accepted, and the record remains readable until the
   gateway finishes tearing it down.

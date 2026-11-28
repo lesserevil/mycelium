@@ -2,8 +2,10 @@
 # Mycelium reference supervisor — the contract reference for image authors.
 #
 # Image contract (components/mycelium-service/component.md): the image must
-# provide `tailcat`, `curl`, and `jq` on PATH. Configuration comes from the
-# environment:
+# provide tailcat, curl, and jq on PATH, the supervisor at
+# /usr/local/bin/mycelium-supervisor, and the sandbox policy at
+# /etc/openshell/policy.yaml (the reference one ships next to this file).
+# Configuration comes from the environment:
 #
 #   MYCELIUM_ENDPOINT              base URL of the Mycelium service (required)
 #   MYCELIUM_GATEWAY_SANDBOX_NAME  this sandbox's gateway sandbox name (required)
@@ -11,14 +13,14 @@
 #   MYCELIUM_POLL_INTERVAL         poll interval seconds (default 5)
 #   MYCELIUM_OUTAGE_LIMIT          consecutive failed polls before exit (default 12)
 #
-# Behavior: poll for the desired assignment state; start one `tailcat`
+# Behavior: poll for the desired assignment state; start one `tailcat` stdio
 # listener per serve assignment and check in its address; dial each dial
-# assignment; tear down listeners and tunnels when their assignments
-# disappear; exit non-zero after a sustained endpoint outage.
+# assignment (holding stdin open so the tunnel stays up); tear down listeners
+# and tunnels when their assignments disappear; exit non-zero after a
+# sustained endpoint outage.
 #
-# shortcut: 0.1 tunnels are stdio pipes (dial runs `tailcat <addr>` with
-# closed stdio, proving the handshake); port forwarding arrives with the
-# connection-port extension — upgrade then.
+# shortcut: 0.1 tunnels are stdio pipes; tailcat's `serve <port>` port
+# forwarding arrives with the connection-port extension — upgrade then.
 set -u
 
 ENDPOINT=${MYCELIUM_ENDPOINT:?MYCELIUM_ENDPOINT is required}
@@ -49,33 +51,39 @@ poll_desired() {
 }
 
 start_serve() { # connection_id
-  local id=$1 out
-  out="$STATE_DIR/serve-$id"
+  local id=$1 out="$STATE_DIR/serve-$id" address="" n
   tailcat >"$out" 2>&1 &
   echo $! >"$STATE_DIR/serve-pid-$id"
-  local address
-  address=$(grep -m1 -o 'tc[A-Za-z0-9_-]*' "$out" || true)
-  if [ -n "${address:-}" ]; then
+  # tailcat needs a moment to bootstrap through DERP before printing its
+  # address; wait for it rather than failing the whole cycle.
+  for n in 1 2 3 4 5 6 7 8 9 10; do
+    address=$(grep -m1 -oE 'tc[A-Za-z0-9_-]{40,}' "$out" || true)
+    [ -n "$address" ] && break
+    sleep 1
+  done
+  if [ -n "$address" ]; then
     checkin "$id" "$address"
+  else
+    # No address: retry from scratch next cycle.
+    kill "$(cat "$STATE_DIR/serve-pid-$id")" 2>/dev/null || true
+    rm -f "$STATE_DIR/serve-pid-$id"
   fi
 }
 
 start_dial() { # connection_id address
   local id=$1 address=$2
-  tailcat "$address" </dev/null >/dev/null 2>&1 &
+  # Hold stdin open (sleep never writes or EOFs) so the tunnel stays up.
+  sleep infinity | tailcat "$address" >/dev/null 2>&1 &
   echo $! >"$STATE_DIR/dial-pid-$id"
 }
 
 stop_if_running() { # pidfile
-  local pidfile=$1
-  if [ -f "$pidfile" ]; then
-    kill "$(cat "$pidfile")" 2>/dev/null || true
-    rm -f "$pidfile"
-  fi
+  kill "$(cat "$1")" 2>/dev/null || true
+  rm -f "$1"
 }
 
 while :; do
-  response=$(poll_desired) || failures=$((failures + 1))
+  response=$(poll_desired)
 
   if [ -z "${response:-}" ]; then
     failures=$((failures + 1))
@@ -107,10 +115,10 @@ while :; do
     # Tear down assignments that disappeared.
     for pidfile in "$STATE_DIR"/serve-pid-* "$STATE_DIR"/dial-pid-*; do
       [ -e "$pidfile" ] || continue
-      id=${pidfile##*-}
-      kind=${pidfile##*/serve-pid-}; kind=${kind%%-*}
-      [ "$kind" = "serve" ] && kind_kind=serve || kind_kind=dial
-      printf '%s' "$desired" | grep -q "^$kind_kind $id " || stop_if_running "$pidfile"
+      base=${pidfile##*/}
+      kind=${base%%-pid-*}
+      id=${base##*-pid-}
+      printf '%s\n' "$desired" | grep -q "^$kind $id " || stop_if_running "$pidfile"
     done
   fi
 

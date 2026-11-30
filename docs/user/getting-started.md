@@ -2,37 +2,138 @@
 
 [Project guide](../README.md) → getting started
 
-<!-- DOC-IDENTITY: Replace this section with your project's own description.
-     A downstream project's getting-started document must describe the project
-     itself — what it is, what it does, how to install and use it — not the
-     framework that built it. Delete this comment block and the placeholder
-     sections below, replacing them with your actual product documentation.
-     The "Development workflow" section at the bottom may be kept as-is for
-     contributors. -->
+Mycelium is a project-level, multi-user sandbox manager for AI agents: it
+provisions NVIDIA OpenShell sandboxes for agents and resources, connects them
+over tailcat interconnects, and centrally manages sandbox configuration and
+trust. This page gets the service running, tests passing, and one live
+agent↔resource handshake proven on a real gateway.
 
-## What is this project?
+## Prerequisites
 
-> **Replace this section.** Describe what this project is, what problem it solves,
-> and who it is for. A reader should understand the project's purpose without
-> knowing anything about Literate AI.
+- **Elixir 1.18+ / OTP 27**
+- **PostgreSQL** (dev/test)
+- **Docker** — the compute driver behind your local OpenShell gateway must be
+  able to see images you build with it
+- **NVIDIA OpenShell 0.1.10** with a running local gateway: `openshell status`
+  must report healthy, with mTLS client credentials under
+  `~/.local/state/openshell/tls/`
+- **tailcat v0.8.0** is pulled automatically by the sandbox image build
+- Contributors: the [Literate AI](https://github.com/jordanhubbard/literate-ai)
+  CLI (`litai`)
 
-## Installation
+## Set up the databases
 
-> **Replace this section.** Document the exact artifact or package to obtain,
-> installation destination, supported host prerequisites, complete non-secret
-> configuration, environment-backed credentials, persistence and network
-> assumptions, startup order, health/readiness checks, one verified request with
-> its expected result, upgrade or rollback, and uninstall or cleanup.
->
-> Contributor-only `litai rebuild` commands and internal smoke harnesses do not
-> count as installation. If packaging or service registration is not implemented,
-> say so prominently and link the active work that owns that gap rather than
-> inventing commands.
+The domain lives in Postgres. Dev uses `mycelium_dev`, component tests use
+`mycelium_core_test`:
 
-## Usage
+```sql
+CREATE USER mycelium WITH PASSWORD 'mycelium';
+CREATE DATABASE mycelium_dev OWNER mycelium;
+CREATE DATABASE mycelium_core_test OWNER mycelium;
+```
 
-> **Replace this section.** Show how a user interacts with the installed project:
-> representative commands, API calls, configuration, or UI workflows.
+Connection settings live in each component's `config/dev.exs` and
+`config/test.exs`.
+
+## Run the tests
+
+From the repository root:
+
+```console
+cd components/openshell-elixir/implementation     && mix deps.get && mix test   # hermetic (fake gateway)
+cd components/mycelium-core/implementation         && mix deps.get && mix test   # real Postgres
+cd components/mycelium-orchestration/implementation && mix deps.get && mix test   # real Postgres + fake gateway
+cd components/mycelium-service/implementation      && mix deps.get && mix test   # real Postgres + Plug.Test
+```
+
+## Run the service
+
+The service component is the running Mycelium: it supervises the domain's Repo,
+the gateway client, and the HTTP endpoint.
+
+```console
+cd components/mycelium-service/implementation
+mix deps.get
+mix run -e 'Ecto.Migrator.run(Mycelium.Core.Repo, Application.app_dir(:mycelium_core, "priv/repo/migrations"), :up, all: true)'   # migrate (no auto-migrate yet)
+mix run --no-halt                                                                                                                   # endpoint on :4000
+```
+
+Key configuration (`config/dev.exs`):
+
+| Setting | Meaning |
+| --- | --- |
+| `:mycelium_service, :http_port` | Endpoint port (4000) |
+| `:mycelium_service, :bearer_token` | Optional bearer token for the supervisor protocol (nil = off) |
+| `:mycelium_orchestration, :mycelium_endpoint` | The address sandboxes use to reach this host — `http://host.openshell.internal:4000`, which OpenShell's proxy DNS resolves to the gateway host |
+
+## Build the sandbox image
+
+Every allowlisted image must provide `tailcat`, `curl`, and `jq` on PATH, the
+supervisor at `/usr/local/bin/mycelium-supervisor`, and the sandbox policy at
+`/etc/openshell/policy.yaml`. The reference build does all of this:
+
+```console
+cd components/mycelium-service/implementation/supervisor
+docker build -t mycelium/agent-base:0.1 .
+```
+
+The embedded policy grants exactly two egress paths: the supervisor's `curl` to
+the Mycelium endpoint (`host.openshell.internal:4000`, plain HTTP) and
+`tailcat`'s HTTPS to `tailcat.dev` + `*.ipn.dev` (DERP relays — tunnels are
+DERP-relayed because UDP hole-punching cannot leave the mediated sandbox).
+
+## Walkthrough: one live connection
+
+With the gateway running, create a project, an agent, a resource, a connection,
+and provision both sandboxes on the real gateway:
+
+```console
+cd components/mycelium-service/implementation
+export OSX_CA=$HOME/.local/state/openshell/tls/ca.crt
+export OSX_CERT=$HOME/.local/state/openshell/tls/client/tls.crt
+export OSX_KEY=$HOME/.local/state/openshell/tls/client/tls.key
+mix run --no-halt -e '
+alias Mycelium.Core
+alias Mycelium.Core.Repo
+{:ok, project} = Core.create_project(%{"name" => "demo", "repo_url" => "https://github.com/lesserevil/mycelium", "default_branch" => "main", "policy" => %{"image_allowlist" => ["mycelium/agent-base:0.1"]}})
+{:ok, user} = Core.add_user(project, %{"forge_login" => "shedwards"})
+{:ok, agent} = Core.add_agent(project, user, %{"name" => "main"})
+{:ok, resource, _} = Core.request_resource(project, agent, %{"name" => "demo-db", "kind" => "database", "protocol" => "postgres", "image" => "mycelium/agent-base:0.1"})
+resource_sandbox = Repo.get_by!(Mycelium.Core.Sandbox, subject_type: :resource, subject_id: resource.id)
+{:ok, agent_sandbox} = Core.create_sandbox(:agent, agent.id, %{"image" => "mycelium/agent-base:0.1"})
+{:ok, connection, _} = Core.connect(agent, resource, "postgres")
+{:ok, client} = Openshell.Client.connect([address: "127.0.0.1:17670", ca: System.fetch_env!("OSX_CA"), cert: System.fetch_env!("OSX_CERT"), key: System.fetch_env!("OSX_KEY")], 30_000)
+{:ok, _} = Mycelium.Orchestration.ensure_sandbox(client, resource_sandbox)
+{:ok, _} = Mycelium.Orchestration.ensure_sandbox(client, agent_sandbox)
+IO.puts("demo connection=#{connection.id}")
+'
+```
+
+Both gateway sandboxes start the supervisor, which polls Mycelium through
+OpenShell's mediated egress. Watch the handshake complete — within a few
+seconds the resource's supervisor starts a tailcat listener and checks in its
+address, and the agent's desired state gains the matching dial assignment:
+
+```console
+curl -sS -X POST -H 'Content-Type: application/json' \
+  -d '{"sandbox":"mycelium-agent-<id>"}' http://127.0.0.1:4000/mycelium/v1/poll
+# {"assignments":[{"address":"tc…","connection":<id>,"role":"dial"}]}
+```
+
+The connection's custody is durable: `Mycelium.Core.Connection.tailcat` holds
+the destination address. Delete the demo sandboxes with
+`openshell sandbox delete mycelium-resource-<id> mycelium-agent-<id>` when done.
+
+## The supervisor protocol
+
+Sandboxes speak two routes (JSON, optional bearer auth — the contract lives in
+`components/mycelium-service/interfaces/mycelium-service.md`):
+
+- `POST /mycelium/v1/poll` — body `{"sandbox": <gateway sandbox name>}`;
+  returns the full desired assignment state.
+- `POST /mycelium/v1/checkin` — body
+  `{"sandbox": …, "role": "serve", "connection": <id>, "address": <tailcat address>}`;
+  records the connection's tailcat custody.
 
 ---
 
@@ -70,20 +171,3 @@ application, and commits the compact current passing receipt. Modify
 Invoke the `Execute:` command printed by rebuild with `{"name":"LitAI"}` as its one
 argument. The known output is exactly
 `{"greeting":"Hello, LitAI!","name":"LitAI"}`.
-
-```mermaid
-flowchart LR
-    Spec[Specification] --> Recipe((Exact recipe))
-    Flavor[Selected Flavors] --> Recipe
-    Skill[Pinned skills] --> Recipe
-    Workflow[Workflow] --> Recipe
-    Route[Routing] --> Recipe
-    Recipe --> Source[Disposable source + tests + SBOM]
-    Source --> Build[Authorized build and verification]
-```
-
-`+flavor` selects a variation and `-flavor` removes one. Explicit Component and
-Flavor requirements outrank defaults, so `-bazel` removes the scaffold's Bazel
-preference before prompt assembly. Read the [framework flow](framework-flow.md) before
-adding a lifecycle driver that compiles or runs generated source, and use the
-[project map](project-layout.md) to change the owning artifact.

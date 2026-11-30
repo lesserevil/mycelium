@@ -27,16 +27,49 @@ queue item or let `docs/roadmap/` become a plan archive.
 
 ## P0
 
-### [ ] ONBOARD-001 — Replace this starter item with the first project outcome
+### [ ] CONN-001 — Connection ports over tailcat
 
-- **Owner:** project core
-- **Direction:** Record the user's desired outcome without copying conversation noise.
+- **Owner:** mycelium-orchestration / mycelium-service
+- **Direction:** Turn the stdio-pipe tunnels of 0.1 into usable service
+  connections: a resource sandbox serves a port (`tailcat serve <port>`), the
+  agent's supervisor forwards it (`tailcat <addr> <port>`), and the connection
+  row records the port so the desired state carries it.
+- **Conclusion:** State the evidence-backed implementation boundary.
+- **Depends on:** none (0.1 stdio tunnels are live end to end)
+- **Implementation:**
+  - [ ] Extend the connection schema and desired-state payloads with the port.
+  - [ ] Extend the reference supervisor to serve/forward ports.
+  - [ ] Prove a real protocol (postgres) through the tunnel.
+- **Evidence:**
+  - [ ] Live end-to-end test: a client in the agent sandbox reaches the
+        resource's port through the tailcat tunnel.
+
+### [ ] AGENT-002 — Agent↔agent connections and the approval flow
+
+- **Owner:** mycelium-core / mycelium-orchestration
+- **Direction:** Wire the trust model's agent→agent path end to end: same-owner
+  auto-approval, cross-user approval by the destination agent's owner, and the
+  resulting serve/dial assignments.
 - **Conclusion:** State the evidence-backed implementation boundary.
 - **Depends on:** none
 - **Implementation:**
-  - [ ] Name the next concrete change.
+  - [ ] Approval surface for pending cross-user connections.
+  - [ ] Desired-state and custody for agent↔agent pairs.
 - **Evidence:**
-  - [ ] Name the build, test, execution, or review proof required for completion.
+  - [ ] Live test: cross-user connection requires destination-owner approval;
+        same-owner connects immediately.
+
+### [ ] API-003 — User-facing management surface
+
+- **Owner:** mycelium-service
+- **Direction:** Management endpoints (projects, users, agents, resources,
+  approvals) so the domain is drivable without `mix run -e`.
+- **Conclusion:** State the evidence-backed implementation boundary.
+- **Depends on:** none
+- **Implementation:**
+  - [ ] Endpoint routes per the service spec's non-goals list, promoted into scope.
+- **Evidence:**
+  - [ ] Approval queue operable over HTTP.
 
 Check the parent only after every required subtask and evidence item passes. Add the
 release-visible outcome to `CHANGELOG.md`; Git preserves prior queue states.

@@ -1,14 +1,23 @@
 # Project guide
 
-<!-- DOC-IDENTITY: Replace the quoted placeholder below with a short description
-     of what this project is and does. This is the front door for anyone reading
-     the documentation. -->
-
-> **Replace this paragraph** with a one-to-three sentence description of your
-> project: what it is, what it does, and who it is for.
+Mycelium is a project-level, multi-user sandbox manager for AI agents: it
+provisions NVIDIA OpenShell sandboxes for agents and resources, connects them
+over tailcat interconnects it brokers end to end, and centrally manages sandbox
+configuration and trust. It is a host-side Elixir service backed by Postgres;
+the OpenShell gateway owns sandboxing and isolation, and Mycelium is the only
+component that talks to it.
 
 Start with [getting started](user/getting-started.md) for installation and usage.
 See [active work](roadmap/active-work.md) for current development status.
+
+## Documentation map
+
+- [Getting started](user/getting-started.md) — prerequisites, running the service
+  and tests, the sandbox image, a live walkthrough.
+- [Active work](roadmap/active-work.md) — the durable work queue.
+- [Decisions](decisions/) — architecture decision records.
+- [Design traceability](architecture/design-traceability.md) — where authority
+  lives and how the review marker is maintained.
 
 ## Development
 
@@ -44,3 +53,4 @@ explicit parent change.
 ## Adoption decisions
 
 - [Legacy project lift-and-shift decision](decisions/0001-legacy-project-lift-and-shift.md)
+- [Native Literate AI rewrite decision](decisions/0002-native-literate-ai-rewrite.md)

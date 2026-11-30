@@ -8,6 +8,20 @@ over tailcat interconnects, and centrally manages sandbox configuration and
 trust. This page gets the service running, tests passing, and one live
 agent↔resource handshake proven on a real gateway.
 
+## Fast path
+
+```console
+make quickstart
+```
+
+runs every setup step — prerequisite check, databases, migrations, the sandbox
+image, and the full test suite — and prints what to run next: `make service`
+to keep the service up, or `make walkthrough` to prove one live connection
+(boots its own service, self-verifies, and stays up). Agents: use
+[the agent quick-start](agent-quickstart.md) instead — same steps, with
+expected outputs and a failure playbook. The rest of this page explains each
+step in detail.
+
 ## Prerequisites
 
 - **Elixir 1.18+ / OTP 27**
@@ -34,6 +48,15 @@ CREATE DATABASE mycelium_core_test OWNER mycelium;
 
 Connection settings live in each component's `config/dev.exs` and
 `config/test.exs`.
+
+## Or: one command
+
+`make quickstart` at the repository root does all of the above (databases,
+dependencies, migrations, and the full test suite) idempotently; `make image`
+builds the sandbox image and `make demo` runs the live walkthrough below. If
+you are an agent, follow
+[docs/user/agent-quickstart.md](agent-quickstart.md) instead — same steps,
+verbatim, with expected outputs.
 
 ## Run the tests
 
@@ -85,7 +108,9 @@ DERP-relayed because UDP hole-punching cannot leave the mediated sandbox).
 ## Walkthrough: one live connection
 
 With the gateway running, create a project, an agent, a resource, a connection,
-and provision both sandboxes on the real gateway:
+and provision both sandboxes on the real gateway. (Or just run `make
+walkthrough`, which executes this exact flow from `scripts/demo.exs`,
+self-verifies the handshake, and leaves the service running.)
 
 ```console
 cd components/mycelium-service/implementation

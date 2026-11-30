@@ -6,6 +6,11 @@ resources, wires them together with [tailcat](https://github.com/tailscale/tailc
 interconnects, and centrally manages sandbox configuration and trust — while the
 OpenShell gateway stays the sole owner of sandboxing and isolation.
 
+> **If you are an agent:** read
+> [docs/user/agent-quickstart.md](docs/user/agent-quickstart.md) to install and
+> set up the Mycelium service. Humans: start with
+> [getting started](docs/user/getting-started.md).
+
 ```mermaid
 flowchart LR
     S["Sandbox supervisor<br/>(inside every sandbox)"] -->|"check-in / poll"| E["Mycelium service<br/>(HTTP, :4000)"]
@@ -58,7 +63,12 @@ Each component is specification-led; its `component.md` is the authority.
 
 See [docs/user/getting-started.md](docs/user/getting-started.md) for
 prerequisites, running the service and tests, building the sandbox image, and a
-live walkthrough. The [project guide](docs/README.md) maps the documentation.
+live walkthrough. `make quickstart` does the setup (databases, dependencies,
+migrations, tests); `make demo` proves a live connection.
+
+**If you are an agent**, read
+[docs/user/agent-quickstart.md](docs/user/agent-quickstart.md) to install and
+set up the Mycelium service.
 
 ## Development
 

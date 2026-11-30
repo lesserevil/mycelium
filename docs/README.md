@@ -14,6 +14,8 @@ See [active work](roadmap/active-work.md) for current development status.
 
 - [Getting started](user/getting-started.md) — prerequisites, running the service
   and tests, the sandbox image, a live walkthrough.
+- [Agent quick-start](user/agent-quickstart.md) — the same setup as a
+  step-by-step procedure with expected outputs, for agents.
 - [Active work](roadmap/active-work.md) — the durable work queue.
 - [Decisions](decisions/) — architecture decision records.
 - [Design traceability](architecture/design-traceability.md) — where authority
@@ -54,3 +56,4 @@ explicit parent change.
 
 - [Legacy project lift-and-shift decision](decisions/0001-legacy-project-lift-and-shift.md)
 - [Native Literate AI rewrite decision](decisions/0002-native-literate-ai-rewrite.md)
+- [agentOS is not Mycelium's foundation](decisions/0003-agentos-as-foundation.md)

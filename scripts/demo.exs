@@ -38,7 +38,9 @@ tls = Path.expand("~/.local/state/openshell/tls")
 {:ok, client} =
   Openshell.Client.connect(
     [
-      address: "127.0.0.1:17670",
+      # shortcut: gateway address is install-specific (17670 here, docs use
+      # 18080); MYCELIUM_GATEWAY_ADDRESS overrides for other boxes.
+      address: System.get_env("MYCELIUM_GATEWAY_ADDRESS") || "127.0.0.1:17670",
       ca: System.get_env("OSX_CA") || Path.join(tls, "ca.crt"),
       cert: System.get_env("OSX_CERT") || Path.join(tls, "client/tls.crt"),
       key: System.get_env("OSX_KEY") || Path.join(tls, "client/tls.key")

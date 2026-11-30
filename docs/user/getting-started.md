@@ -114,9 +114,6 @@ self-verifies the handshake, and leaves the service running.)
 
 ```console
 cd components/mycelium-service/implementation
-export OSX_CA=$HOME/.local/state/openshell/tls/ca.crt
-export OSX_CERT=$HOME/.local/state/openshell/tls/client/tls.crt
-export OSX_KEY=$HOME/.local/state/openshell/tls/client/tls.key
 mix run --no-halt -e '
 alias Mycelium.Core
 alias Mycelium.Core.Repo
@@ -127,12 +124,17 @@ alias Mycelium.Core.Repo
 resource_sandbox = Repo.get_by!(Mycelium.Core.Sandbox, subject_type: :resource, subject_id: resource.id)
 {:ok, agent_sandbox} = Core.create_sandbox(:agent, agent.id, %{"image" => "mycelium/agent-base:0.1"})
 {:ok, connection, _} = Core.connect(agent, resource, "postgres")
-{:ok, client} = Openshell.Client.connect([address: "127.0.0.1:17670", ca: System.fetch_env!("OSX_CA"), cert: System.fetch_env!("OSX_CERT"), key: System.fetch_env!("OSX_KEY")], 30_000)
+tls = Path.expand("~/.local/state/openshell/tls")
+{:ok, client} = Openshell.Client.connect([address: System.get_env("MYCELIUM_GATEWAY_ADDRESS") || "127.0.0.1:17670", ca: System.get_env("OSX_CA") || Path.join(tls, "ca.crt"), cert: System.get_env("OSX_CERT") || Path.join(tls, "client/tls.crt"), key: System.get_env("OSX_KEY") || Path.join(tls, "client/tls.key")], 30_000)
 {:ok, _} = Mycelium.Orchestration.ensure_sandbox(client, resource_sandbox)
 {:ok, _} = Mycelium.Orchestration.ensure_sandbox(client, agent_sandbox)
 IO.puts("demo connection=#{connection.id}")
 '
 ```
+
+The gateway address and mTLS credential paths default to a standard local
+install; set `MYCELIUM_GATEWAY_ADDRESS` / `OSX_CA` / `OSX_CERT` / `OSX_KEY` to
+override.
 
 Both gateway sandboxes start the supervisor, which polls Mycelium through
 OpenShell's mediated egress. Watch the handshake complete — within a few

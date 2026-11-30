@@ -66,4 +66,4 @@ walkthrough:
 	  mix run --no-halt ../../../scripts/demo.exs
 
 stop:
-	-@pkill -f "mix run --no-halt"
+	-@pkill -f "[m]ix run --no-halt"

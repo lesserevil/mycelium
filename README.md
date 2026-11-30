@@ -64,7 +64,7 @@ Each component is specification-led; its `component.md` is the authority.
 See [docs/user/getting-started.md](docs/user/getting-started.md) for
 prerequisites, running the service and tests, building the sandbox image, and a
 live walkthrough. `make quickstart` does the setup (databases, dependencies,
-migrations, tests); `make demo` proves a live connection.
+migrations, image, tests); `make walkthrough` proves a live connection.
 
 **If you are an agent**, read
 [docs/user/agent-quickstart.md](docs/user/agent-quickstart.md) to install and

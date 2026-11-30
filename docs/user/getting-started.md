@@ -52,9 +52,9 @@ Connection settings live in each component's `config/dev.exs` and
 ## Or: one command
 
 `make quickstart` at the repository root does all of the above (databases,
-dependencies, migrations, and the full test suite) idempotently; `make image`
-builds the sandbox image and `make demo` runs the live walkthrough below. If
-you are an agent, follow
+dependencies, migrations, the sandbox image, and the full test suite)
+idempotently; `make walkthrough` runs the live walkthrough below and
+`make stop` stops the service. If you are an agent, follow
 [docs/user/agent-quickstart.md](agent-quickstart.md) instead — same steps,
 verbatim, with expected outputs.
 

@@ -33,13 +33,15 @@ resource_sandbox =
 {:ok, agent_sandbox} = Core.create_sandbox(:agent, agent.id, %{"image" => "mycelium/agent-base:0.1"})
 {:ok, connection, _} = Core.connect(agent, resource, "postgres")
 
+tls = Path.expand("~/.local/state/openshell/tls")
+
 {:ok, client} =
   Openshell.Client.connect(
     [
       address: "127.0.0.1:17670",
-      ca: System.fetch_env!("OSX_CA"),
-      cert: System.fetch_env!("OSX_CERT"),
-      key: System.fetch_env!("OSX_KEY")
+      ca: System.get_env("OSX_CA") || Path.join(tls, "ca.crt"),
+      cert: System.get_env("OSX_CERT") || Path.join(tls, "client/tls.crt"),
+      key: System.get_env("OSX_KEY") || Path.join(tls, "client/tls.key")
     ],
     30_000
   )

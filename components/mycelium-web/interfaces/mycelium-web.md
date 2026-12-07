@@ -56,10 +56,18 @@ authenticated approved user via an `on_mount` hook.
 
 ### LiveView modules
 
-`Mycelium.Web.Live.{Dashboard, Approvals, Connections, Agents, Users,
-Resources}` — each mounts from the current user's project scope, exposes the
-actions its page names in the component specification (decide, revoke), and
-refreshes on a fixed interval while connected.
+`Mycelium.Web.Live.{DashboardLive, ApprovalsLive, ConnectionsLive, AgentsLive,
+UsersLive, ResourcesLive}` — each mounts from the current user's project
+scope, exposes the actions its page names in the component specification
+(decide, revoke), and refreshes on a fixed interval while connected.
+
+### `Mycelium.Web.Live` (base)
+
+`use Mycelium.Web.Live` wires the app layout and imports:
+
+- `schedule_refresh/1` — schedules the next `:refresh` tick on connect.
+- `changeset_message/1` — first human-readable message from a refused
+  changeset.
 
 ## Non-goals for 0.1.0
 

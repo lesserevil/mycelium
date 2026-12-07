@@ -8,6 +8,16 @@ config :mycelium_core, Mycelium.Core.Repo,
 
 config :mycelium_service, http_port: 4000
 
+# The hosted admin UI (mycelium-web). Development-only secret; operators
+# supply their own secret_key_base when hosting.
+config :mycelium_web, Mycelium.Web.Endpoint,
+  url: [host: "localhost", port: 4001],
+  adapter: Bandit.PhoenixAdapter,
+  server: true,
+  secret_key_base: "V3fWq8O4k3bSjWxK0k2G0eRzZbX9yQ1uT6cA5dE8fH2jL4mN7pR9sB1vC3xZ5yQ0",
+  live_view: [signing_salt: "mycelium-web-0.1"],
+  render_errors: [formats: [html: Mycelium.Web.ErrorHTML]]
+
 # The address sandboxes use to reach this host (OpenShell's proxy DNS
 # resolves host.openshell.internal to the gateway host).
 config :mycelium_orchestration, mycelium_endpoint: "http://host.openshell.internal:4000"

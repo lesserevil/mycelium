@@ -15,7 +15,10 @@ defmodule MyceliumService.Application do
       {DynamicSupervisor, name: GRPC.Client.Supervisor},
       {Bandit,
        plug: Mycelium.Service.Endpoint,
-       port: Application.get_env(:mycelium_service, :http_port, 4000)}
+       port: Application.get_env(:mycelium_service, :http_port, 4000)},
+      # The admin UI endpoint, hosted but with its own failure domain:
+      # one_for_one restarts each listener independently.
+      Mycelium.Web.Endpoint
     ]
 
     opts = [strategy: :one_for_one, name: MyceliumService.Supervisor]

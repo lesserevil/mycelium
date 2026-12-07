@@ -1,0 +1,19 @@
+{
+  "dependencies": [
+    {"name": "phoenix", "requirement": "~> 1.7"},
+    {"name": "phoenix_live_view", "requirement": "~> 1.0"},
+    {"name": "phoenix_html", "requirement": "~> 4.0"},
+    {"name": "plug", "requirement": "~> 1.16"},
+    {"name": "bandit", "requirement": "~> 1.5"},
+    {"name": "jason", "requirement": "~> 1.4"}
+  ],
+  "description": "Mycelium web admin: Phoenix LiveView admin UI over the core domain",
+  "licenses": ["Apache-2.0"],
+  "links": {
+    "homepage": "https://github.com/lesserevil/mycelium",
+    "source": "https://github.com/lesserevil/mycelium"
+  },
+  "name": "mycelium_web",
+  "schema": "literate-ai/mix-project@1",
+  "version": "0.1.0"
+}

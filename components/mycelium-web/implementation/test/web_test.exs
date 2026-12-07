@@ -52,11 +52,18 @@ defmodule Mycelium.WebTest do
     agent
   end
 
+  # The exact dance a browser does: GET /login, take the form's CSRF token,
+  # POST it in the form body with the session cookie. (A header token would
+  # not have caught the missing body parser.)
   defp post_login(conn, key) do
-    conn
-    |> init_test_session(%{})
-    |> put_req_header("x-csrf-token", Plug.CSRFProtection.get_csrf_token())
-    |> post("/login", %{"secret" => key})
+    page = get(build_conn(), "/login")
+    html = html_response(page, 200)
+    [token] = Regex.run(~r/name="_csrf_token" value="([^"]*)"/, html, capture: :all_but_first)
+    [cookie] = get_resp_header(page, "set-cookie")
+
+    build_conn()
+    |> put_req_header("cookie", cookie)
+    |> post("/login", %{"secret" => key, "_csrf_token" => token})
   end
 
   # A successful login, continued on a fresh request carrying the session cookie.

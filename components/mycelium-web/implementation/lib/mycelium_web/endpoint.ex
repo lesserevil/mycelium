@@ -36,6 +36,11 @@ defmodule Mycelium.Web.Endpoint do
   plug Plug.Static, at: "/assets/phoenix", from: {:phoenix, "priv/static"}
   plug Plug.Static, at: "/assets/phoenix_live_view", from: {:phoenix_live_view, "priv/static"}
 
+  plug Plug.Parsers,
+    parsers: [:urlencoded, :multipart, :json],
+    pass: ["*/*"],
+    json_decoder: Jason
+
   plug Plug.Session, @session_options
   plug :fetch_session
   plug Mycelium.Web.Router

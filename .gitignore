@@ -29,3 +29,4 @@ dist/
 # mix projections inside component implementations
 components/*/implementation/deps/
 components/*/implementation/_build/
+opencode.json

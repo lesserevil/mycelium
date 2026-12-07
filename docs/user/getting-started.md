@@ -35,6 +35,10 @@ step in detail.
 - Contributors: the [Literate AI](https://github.com/jordanhubbard/literate-ai)
   CLI (`litai`)
 
+On a fresh box, the
+[agent quickstart](agent-quickstart.md) installs all of these (including the
+OpenShell gateway) with verbatim commands.
+
 ## Set up the databases
 
 The domain lives in Postgres. Dev uses `mycelium_dev`, component tests use

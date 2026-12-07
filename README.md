@@ -66,9 +66,10 @@ prerequisites, running the service and tests, building the sandbox image, and a
 live walkthrough. `make quickstart` does the setup (databases, dependencies,
 migrations, image, tests); `make walkthrough` proves a live connection.
 
-**If you are an agent**, read
-[docs/user/agent-quickstart.md](docs/user/agent-quickstart.md) to install and
-set up the Mycelium service.
+**If you are an agent** (or want a hands-off setup on a fresh box), read
+[docs/user/agent-quickstart.md](docs/user/agent-quickstart.md) — it installs
+every host package, starts the OpenShell gateway, and brings the Mycelium
+service up, verbatim and idempotent, with expected outputs at each step.
 
 ## Development
 

@@ -3,35 +3,62 @@
 [Project guide](../README.md) → agent quickstart
 
 **If you are an agent, read this document** to install and set up the Mycelium
-service. Every command is verbatim and idempotent — run them in order and
-confirm each step's expected output before moving on. Do not modify component
-code to complete setup; the specifications under `components/*/component.md`
-are the authority.
+service on a fresh box. Every command is verbatim and idempotent — run them in
+order and confirm each step's expected output before moving on. Do not modify
+component code to complete setup; the specifications under
+`components/*/component.md` are the authority.
 
 ## Step 0 — Understand what you are setting up
 
 Mycelium is a host-side Elixir service that manages OpenShell sandboxes for
 agents and resources and brokers tailcat connections between them. Setting it
-up means: databases created, dependencies fetched, tests green, a sandbox
-image built, and the service answering on `:4000`.
+up means: host packages installed, an OpenShell gateway running, databases
+created, dependencies fetched, tests green, a sandbox image built, and the
+service answering on `:4000`.
 
-## Step 1 — Check prerequisites
+Assumptions: a Debian/Ubuntu-class Linux box with a kernel of 6.1 or newer
+(Landlock ABI v3 — older kernels cannot start sandboxes), outbound internet on
+443 (image build downloads; tailcat tunnels relay through DERP), and a user
+with sudo.
+
+## Step 1 — Install host packages
 
 ```console
-make check
-# expected: prerequisites OK
+sudo apt-get update
+sudo apt-get install -y elixir erlang postgresql docker.io curl jq git
+elixir --version
+# expected: Elixir 1.18+ ... and Erlang/OTP 27+
+sudo usermod -aG docker $USER
 ```
 
-This checks for `elixir` (1.18+), `psql`, a reachable docker daemon, a healthy
-OpenShell gateway (`openshell status`), and mTLS credentials under
-`~/.local/state/openshell/tls/`. If something is missing, install it before
-continuing — the Makefile does not install host packages. If `psql` lacks
-permission to create roles, the Makefile falls back to
-`sudo -n -u postgres psql`; ensure passwordless sudo for the postgres user or
-create the role and databases yourself (see
-[getting started](getting-started.md)).
+Ubuntu 26.04+ ships Elixir 1.18 / OTP 27 in the universe repo. On older
+distros (e.g. Ubuntu 24.04) the apt packages are too old — install the
+precompiled builds per <https://elixir-lang.org/install> instead, then
+continue. The `usermod` needs a re-login (or `newgrp docker`) before Docker
+socket access works for this user.
 
-## Step 2 — One command setup
+## Step 2 — Install OpenShell and start the gateway
+
+```console
+curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh | sh
+openshell status
+# expected: the CLI reports a healthy local gateway
+sudo loginctl enable-linger $USER
+```
+
+The installer runs the gateway as a systemd user service at
+`https://127.0.0.1:17670` and generates mTLS credentials at
+`~/.local/state/openshell/tls/` — exactly the paths Mycelium's walkthrough
+expects. Linger keeps the gateway running after you log out.
+
+## Step 3 — Get the code
+
+```console
+git clone https://github.com/lesserevil/mycelium
+cd mycelium
+```
+
+## Step 4 — Databases, dependencies, migrations, image, tests
 
 ```console
 make quickstart
@@ -48,11 +75,13 @@ make quickstart
 ```
 
 This creates the Postgres role `mycelium` and databases `mycelium_dev` /
-`mycelium_core_test` (idempotently), fetches each component's Mix dependencies,
-runs the domain migrations, builds the supervisor sandbox image, and runs every
-component's test suite.
+`mycelium_core_test` (idempotently, via `sudo -n -u postgres` — ensure
+passwordless sudo for the postgres user, or create the role and databases
+yourself per [getting started](getting-started.md)), fetches each component's
+Mix dependencies, runs the domain migrations, builds the supervisor sandbox
+image, and runs every component's test suite.
 
-## Step 3 — Prove it live
+## Step 5 — Prove it live
 
 ```console
 make walkthrough
@@ -65,9 +94,12 @@ make walkthrough
 
 `make walkthrough` boots the service (it stays running), provisions one agent
 sandbox and one resource sandbox on the real gateway, and creates a connection
-between them. Within seconds each sandbox's supervisor polls Mycelium, the
-resource side starts a tailcat listener and checks in its address, and the
-agent's desired state gains the dial assignment. Verify:
+between them. It assumes the gateway answers at `127.0.0.1:17670` and mTLS
+credentials are at their default path — set `MYCELIUM_GATEWAY_ADDRESS` (and
+`OSX_CA`/`OSX_CERT`/`OSX_KEY`) to override. Within seconds each sandbox's
+supervisor polls Mycelium, the resource side starts a tailcat listener and
+checks in its address, and the agent's desired state gains the dial
+assignment. Verify:
 
 ```console
 curl -sS -X POST -H 'Content-Type: application/json' \
@@ -77,7 +109,8 @@ curl -sS -X POST -H 'Content-Type: application/json' \
 
 ## Done when
 
-- [ ] `make check` prints `prerequisites OK`
+- [ ] `elixir --version` reports Elixir 1.18+ on OTP 27+
+- [ ] `openshell status` reports a healthy gateway
 - [ ] `make quickstart` ends with `Setup complete. Next:` and all four
       components report `0 failures`
 - [ ] The live poll returns a `dial` assignment whose address starts with `tc`
@@ -93,6 +126,5 @@ openshell sandbox delete mycelium-agent-<id> mycelium-resource-<id>
 ```
 
 `make stop` terminates the walkthrough VM, so make reports the job as failed
-with exit code 2 — that is the expected SIGTERM, not an error.
-
-Demo domain rows remain in `mycelium_dev`; they are harmless.
+with exit code 2 — that is the expected SIGTERM, not an error. Demo domain rows
+remain in `mycelium_dev`; they are harmless.

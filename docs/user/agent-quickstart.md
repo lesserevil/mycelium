@@ -41,6 +41,9 @@ socket access works for this user.
 
 ```console
 curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh | sh
+openshell version
+# expected: 0.1.x — Mycelium's SDK speaks the 0.1 gateway API; a 0.0.x
+# gateway fails at provisioning (see Troubleshooting)
 openshell status
 # expected: the CLI reports a healthy local gateway
 sudo loginctl enable-linger $USER
@@ -128,3 +131,30 @@ openshell sandbox delete mycelium-agent-<id> mycelium-resource-<id>
 `make stop` terminates the walkthrough VM, so make reports the job as failed
 with exit code 2 — that is the expected SIGTERM, not an error. Demo domain rows
 remain in `mycelium_dev`; they are harmless.
+
+## Troubleshooting (from real installs)
+
+Symptoms seen on the first fresh-box install, with causes and fixes:
+
+**`workspace '<garbage bytes>default' not found` at provisioning, or any
+failure where the workspace name looks like wire bytes.**
+The gateway is 0.0.x but the Mycelium SDK speaks the 0.1 API — a 0.1-era
+`WorkspaceSelector` serialized into a field the old gateway reads as a plain
+string. Check `openshell version` (need 0.1.x) and
+`systemctl --user cat openshell-gateway` for drop-ins: an `ExecStart` override
+pinning an old gateway binary (for example a pre-0.1 "persona" fix) silently
+regresses the version. Disable the drop-in, `systemctl --user daemon-reload`,
+restart. A 0.0.x gateway and Mycelium cannot share a gateway instance.
+
+**Gateway exits on startup with `protobuf decode error ... invalid wire
+type`.**
+The gateway's state DB (`~/.local/state/openshell/gateway/openshell.db`) was
+written by 0.0.x and is not decodable under the 0.1 schema. Move it aside
+(`mv openshell.db openshell.db.pre-0.1.11` — include the `-shm`/`-wal`
+companions) and restart; the gateway recreates a fresh `default` workspace.
+mTLS credentials under `~/.local/state/openshell/tls/` are unaffected.
+
+**Walkthrough service dies when run under a timeout.**
+`mix run --no-halt` under a shell timeout is killed with SIGTERM (exit 2/143)
+when the timeout lapses — the same expected exit as `make stop`. Use
+`make service` for a service meant to stay up.

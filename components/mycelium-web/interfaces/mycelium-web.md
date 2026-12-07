@@ -23,8 +23,9 @@ to its supervision tree. Configuration keys (all under
 
 - `url` — host/port binding for the admin UI; default port 4001.
 - `http` — listener binding; the host defaults to all interfaces.
-- `check_origin` — allowed WebSocket origins; the host configuration
-  derives them from `MYCELIUM_WEB_HOST` plus localhost loopback variants.
+- `check_origin` — disabled in 0.1 (any origin may open the socket); the
+  socket still requires the session cookie (SameSite=Lax, HttpOnly) and the
+  LiveView CSRF token. Revisit before internet-facing hosting.
 - `live_view` — LiveView signing salt is supplied by the Component; the
   consumer MAY override.
 - `secret_key_base` — REQUIRED from the consumer; the endpoint refuses to

@@ -27,6 +27,12 @@ requires:
     dependency_kind: runtime
     optional: false
     constraints: []
+  - requirement_id: web-admin
+    capability: mycelium.mycelium-web
+    version_range: ">=0.1,<1"
+    dependency_kind: runtime
+    optional: false
+    constraints: []
 authoring_inputs:
   - kind: specification-to-source-skill
     uri: skills/specification-to-source/portable-application-implementation/SKILL.md
@@ -85,6 +91,27 @@ flowchart LR
 | Endpoint routes | `POST /mycelium/v1/checkin` and `POST /mycelium/v1/poll`, JSON bodies |
 | Auth | optional bearer token; when configured, requests without it are refused |
 | Reference supervisor | ships under `supervisor/` as the contract reference for image authors |
+| Web admin hosting | supervises `Mycelium.Web.Endpoint` beside the service endpoint |
+
+## Hosting the web admin
+
+The service application SHALL supervise `Mycelium.Web.Endpoint` (capability
+`mycelium.mycelium-web`) alongside its own endpoint, supplying
+`secret_key_base` and the web endpoint's port configuration. The service's
+own routes and behavior are unchanged by this; the web admin is a separate
+listener so sandbox traffic and browser traffic fail independently.
+
+### Requirement: The web admin endpoint is hosted but isolated
+
+The service SHALL supervise the web admin endpoint and SHALL keep its
+failure domain separate from the check-in/poll endpoint: a crash of the web
+endpoint SHALL NOT stop the service endpoint, and vice versa.
+
+#### Scenario: Web endpoint crash leaves the service endpoint serving
+
+- **WHEN** `Mycelium.Web.Endpoint` exits
+- **THEN** the service endpoint continues accepting check-in and poll
+  requests without restart
 
 ## Supervisor protocol surface
 
@@ -162,6 +189,7 @@ extension.
 
 ## Non-goals for 0.1.0
 
-User-facing APIs (project/user/agent management endpoints), approval
-workflows UI, gateway sandbox stop/start/exec, connection ports, and
-multi-replica deployments.
+User-facing APIs (project/user/agent management endpoints), gateway sandbox
+stop/start/exec, connection ports, and multi-replica deployments. (The
+approval workflows UI moved into scope as the `mycelium-web` Component,
+hosted here.)

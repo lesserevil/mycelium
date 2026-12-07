@@ -61,15 +61,31 @@ queue item or let `docs/roadmap/` become a plan archive.
 
 ### [ ] API-003 — User-facing management surface
 
-- **Owner:** mycelium-service
-- **Direction:** Management endpoints (projects, users, agents, resources,
-  approvals) so the domain is drivable without `mix run -e`.
-- **Conclusion:** State the evidence-backed implementation boundary.
+- **Owner:** mycelium-web / mycelium-service
+- **Direction:** A web admin UI (user direction: Phoenix LiveView) so the
+  domain is drivable by humans without `mix run -e`. New Component
+  `mycelium-web` (namespace `Mycelium.Web`, Phoenix LiveView over a Bandit
+  endpoint, no Node build chain); `mycelium-service` hosts and supervises the
+  endpoint. Auth 0.1: login with an `api_key` credential → signed session
+  cookie; approved users only; each user sees only their own project's data.
+- **Conclusion:** Spec first (`components/mycelium-web/component.md`), then
+  generate; mutations only through `Mycelium.Core` (core already enforces the
+  destination-owner rule inside `decide_approval/3`); approvals and connection
+  revocation are the 0.1 mutations; live updates via server-side refresh
+  intervals, no PubSub.
 - **Depends on:** none
+- **Next action:** Author and lock the `mycelium-web` component specification,
+  then amend the `mycelium-service` spec to host it.
 - **Implementation:**
-  - [ ] Endpoint routes per the service spec's non-goals list, promoted into scope.
+  - [ ] Author + lock `components/mycelium-web/component.md` and its interface.
+  - [ ] Amend `mycelium-service` spec: host the web endpoint, drop the
+        approval-UI non-goal.
+  - [ ] Generate and build the component.
+  - [ ] Login (api_key → session), dashboard, approvals, connections pages.
 - **Evidence:**
-  - [ ] Approval queue operable over HTTP.
+  - [ ] Approval queue operable over HTTP (decide an approval from the UI).
+  - [ ] Live check: a non-owner cannot decide another user's queued
+        connection approval; an approved user sees only their project's data.
 
 Check the parent only after every required subtask and evidence item passes. Add the
 release-visible outcome to `CHANGELOG.md`; Git preserves prior queue states.

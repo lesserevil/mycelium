@@ -137,6 +137,9 @@
     ],
     "components/mycelium-orchestration": [
       "+flavor://literate-ai/build-mix"
+    ],
+    "components/mycelium-web": [
+      "+flavor://literate-ai/build-mix"
     ]
   }
 }

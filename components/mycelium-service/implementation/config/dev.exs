@@ -12,6 +12,7 @@ config :mycelium_service, http_port: 4000
 # supply their own secret_key_base when hosting.
 config :mycelium_web, Mycelium.Web.Endpoint,
   url: [host: "localhost", port: 4001],
+  http: [ip: {0, 0, 0, 0}, port: 4001],
   adapter: Bandit.PhoenixAdapter,
   server: true,
   secret_key_base: "V3fWq8O4k3bSjWxK0k2G0eRzZbX9yQ1uT6cA5dE8fH2jL4mN7pR9sB1vC3xZ5yQ0",

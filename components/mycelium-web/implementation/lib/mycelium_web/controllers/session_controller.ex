@@ -11,6 +11,7 @@ defmodule Mycelium.Web.SessionController do
     layouts: [html: Mycelium.Web.Layouts]
 
   plug :put_view, html: Mycelium.Web.SessionHTML
+  plug :put_root_layout, html: {Mycelium.Web.Layouts, :root}
 
   def new(conn, _params), do: render(conn, :login, error: nil)
 

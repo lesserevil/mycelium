@@ -23,14 +23,16 @@ defmodule Mycelium.Web.Live.DashboardLive do
   def render(assigns) do
     ~H"""
     <Components.nav current_user={@current_user} />
-    <h1>Dashboard</h1>
-    <ul>
-      <li>Users: {@counts.users} ({@counts.users_approved} approved) — <a href="/users">view</a></li>
-      <li>Agents: {@counts.agents} — <a href="/agents">view</a></li>
-      <li>Resources: {@counts.resources} — <a href="/resources">view</a></li>
-      <li>Active connections: {@counts.connections_active} — <a href="/connections">view</a></li>
-      <li>Pending approvals: {@counts.approvals_pending} — <a href="/approvals">view</a></li>
-    </ul>
+    <div class="page">
+      <h1>Dashboard</h1>
+      <ul class="summary">
+        <li><span class="count">{@counts.users}</span> Users ({@counts.users_approved} approved) <a href="/users">view</a></li>
+        <li><span class="count">{@counts.agents}</span> Agents <a href="/agents">view</a></li>
+        <li><span class="count">{@counts.resources}</span> Resources <a href="/resources">view</a></li>
+        <li><span class="count">{@counts.connections_active}</span> Active connections <a href="/connections">view</a></li>
+        <li><span class="count">{@counts.approvals_pending}</span> Pending approvals <a href="/approvals">view</a></li>
+      </ul>
+    </div>
     """
   end
 end

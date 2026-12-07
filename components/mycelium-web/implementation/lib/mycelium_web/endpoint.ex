@@ -31,10 +31,11 @@ defmodule Mycelium.Web.Endpoint do
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [connect_info: [session: @session_options]]
 
-  # Zero Node build chain: serve the client JS from the Hex packages' own
-  # priv/static directories.
+  # Zero Node build chain: the client JS from the Hex packages' own
+  # priv/static directories, plus this app's own assets at the priv root.
   plug Plug.Static, at: "/assets/phoenix", from: {:phoenix, "priv/static"}
   plug Plug.Static, at: "/assets/phoenix_live_view", from: {:phoenix_live_view, "priv/static"}
+  plug Plug.Static, at: "/", from: {:mycelium_web, "priv/static"}
 
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],

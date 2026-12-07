@@ -21,7 +21,8 @@ defmodule Mycelium.Web.Live.ResourcesLive do
   def render(assigns) do
     ~H"""
     <Components.nav current_user={@current_user} />
-    <h1>Resources</h1>
+    <div class="page">
+      <h1>Resources</h1>
     <table>
       <tr><th>Name</th><th>Kind</th><th>Protocol</th><th>Created via</th><th>Gateway sandbox</th></tr>
       <%= for {resource, sandbox} <- @resources do %>
@@ -34,6 +35,7 @@ defmodule Mycelium.Web.Live.ResourcesLive do
         </tr>
       <% end %>
     </table>
+    </div>
     """
   end
 end

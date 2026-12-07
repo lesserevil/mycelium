@@ -21,7 +21,8 @@ defmodule Mycelium.Web.Live.UsersLive do
   def render(assigns) do
     ~H"""
     <Components.nav current_user={@current_user} />
-    <h1>Users</h1>
+    <div class="page">
+      <h1>Users</h1>
     <table>
       <tr><th>Forge login</th><th>Approved</th><th>Joined</th></tr>
       <%= for user <- @users do %>
@@ -32,6 +33,7 @@ defmodule Mycelium.Web.Live.UsersLive do
         </tr>
       <% end %>
     </table>
+    </div>
     """
   end
 end

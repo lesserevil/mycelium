@@ -121,9 +121,11 @@ defmodule Mycelium.WebTest do
     conn = login_conn(conn, key)
     {:ok, view, _html} = live(conn, "/")
 
-    assert render(view) =~ "Agents: 2"
-    assert render(view) =~ "Active connections: 1"
-    assert render(view) =~ "Pending approvals: 0"
+    html = render(view)
+    # Two agents, one active connection, zero pending approvals.
+    assert html =~ ~s(<span class="count">2</span> Agents)
+    assert html =~ ~s(<span class="count">1</span> Active connections)
+    assert html =~ ~s(<span class="count">0</span> Pending approvals)
   end
 
   # -- approvals -------------------------------------------------------------

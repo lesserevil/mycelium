@@ -50,8 +50,9 @@ defmodule Mycelium.Web.Live.ConnectionsLive do
   def render(assigns) do
     ~H"""
     <Components.nav current_user={@current_user} />
-    <h1>Connections</h1>
-    <Components.flash_line message={flash_message(@flash)} />
+    <div class="page">
+      <h1>Connections</h1>
+    <Components.flash_line message={flash_message(@flash)} tone={flash_tone(@flash)} />
     <table>
       <tr><th>From</th><th>To</th><th>Protocol</th><th>State</th><th>Custody</th><th></th></tr>
       <%= for connection <- @connections do %>
@@ -68,10 +69,13 @@ defmodule Mycelium.Web.Live.ConnectionsLive do
         </tr>
       <% end %>
     </table>
+    </div>
     """
   end
 
   defp flash_message(flash), do: flash["error"] || flash["info"]
+
+  defp flash_tone(flash), do: if(flash["error"], do: "error", else: "info")
 
   defp custody(nil), do: ""
   defp custody(%{} = tailcat), do: Jason.encode!(tailcat)

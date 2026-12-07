@@ -21,7 +21,8 @@ defmodule Mycelium.Web.Live.AgentsLive do
   def render(assigns) do
     ~H"""
     <Components.nav current_user={@current_user} />
-    <h1>Agents</h1>
+    <div class="page">
+      <h1>Agents</h1>
     <table>
       <tr><th>Name</th><th>Owner</th><th>Main</th><th>Gateway sandbox</th><th>Cached state</th></tr>
       <%= for {agent, sandbox, owner} <- @agents do %>
@@ -34,6 +35,7 @@ defmodule Mycelium.Web.Live.AgentsLive do
         </tr>
       <% end %>
     </table>
+    </div>
     """
   end
 end

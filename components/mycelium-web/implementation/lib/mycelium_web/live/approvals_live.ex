@@ -56,8 +56,9 @@ defmodule Mycelium.Web.Live.ApprovalsLive do
   def render(assigns) do
     ~H"""
     <Components.nav current_user={@current_user} />
+    <div class="page">
     <h1>Approvals</h1>
-    <Components.flash_line message={flash_message(@flash)} />
+    <Components.flash_line message={flash_message(@flash)} tone={flash_tone(@flash)} />
     <h2>Pending</h2>
     <table>
       <tr><th>Kind</th><th>What</th><th>Age</th><th></th></tr>
@@ -68,7 +69,7 @@ defmodule Mycelium.Web.Live.ApprovalsLive do
           <td>{age(approval.inserted_at)}</td>
           <td>
             <button phx-click="decide" phx-value-id={approval.id} phx-value-decision="approve">Approve</button>
-            <button phx-click="decide" phx-value-id={approval.id} phx-value-decision="deny">Deny</button>
+            <button class="ghost" phx-click="decide" phx-value-id={approval.id} phx-value-decision="deny">Deny</button>
           </td>
         </tr>
       <% end %>
@@ -86,11 +87,16 @@ defmodule Mycelium.Web.Live.ApprovalsLive do
         </tr>
       <% end %>
     </table>
+    </div>
     """
   end
 
   defp flash_message(flash) do
     flash["error"] || flash["info"]
+  end
+
+  defp flash_tone(flash) do
+    if flash["error"], do: "error", else: "info"
   end
 
   defp age(nil), do: ""

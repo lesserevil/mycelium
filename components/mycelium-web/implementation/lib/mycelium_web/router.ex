@@ -25,7 +25,10 @@ defmodule Mycelium.Web.Router do
   scope "/", Mycelium.Web.Live do
     pipe_through :browser
 
-    live_session :admin, on_mount: {Mycelium.Web.Auth, :ensure_user} do
+    live_session :admin,
+      layout: {Mycelium.Web.Layouts, :app},
+      root_layout: {Mycelium.Web.Layouts, :root},
+      on_mount: {Mycelium.Web.Auth, :ensure_user} do
       live "/", DashboardLive
       live "/approvals", ApprovalsLive
       live "/connections", ConnectionsLive

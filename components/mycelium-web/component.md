@@ -73,7 +73,7 @@ flowchart LR
 | Module namespace | `Mycelium.Web` |
 | UI stack | Phoenix LiveView (HEEx templates); endpoint adapter `Bandit` |
 | Hex dependencies | `phoenix`, `phoenix_live_view`, `phoenix_html`, `plug`, `jason`, `bandit` — no other runtime deps |
-| Asset policy | Zero Node build chain: serve `phoenix.js` and `phoenix_live_view.min.js` from the Hex packages' `priv/static`; minimal inline CSS |
+| Asset policy | Zero Node build chain: serve `phoenix.js` and `phoenix_live_view.min.js` from the Hex packages' `priv/static`; presentation styling lives in one static stylesheet (`priv/static/assets/app.css`) implementing the NVIDIA-build look: near-black canvas, NVIDIA-green accents, dark card surfaces with thin borders, uppercase tracked headings, sharp corners |
 | Auth 0.1 | Login exchanges an `api_key` credential for a signed session cookie; approved users only |
 | Hosting | The consuming application supervises `Mycelium.Web.Endpoint` (default port 4001, configurable) |
 
@@ -192,6 +192,21 @@ approval decided by another user) within one refresh interval.
 - **THEN** the page shows the new state within one refresh interval without
   user action
 
+### Requirement: Presentation follows the NVIDIA-build look and feel
+
+The admin pages SHALL be styled by a single served stylesheet with the
+NVIDIA-build design language: near-black canvas, NVIDIA-green accent,
+dark bordered card surfaces, uppercase tracked headings, and sharp
+corners. Styling SHALL be CSS only — no fonts, images, or scripts fetched
+from third parties, and no Node build step. Content semantics (the data
+each page shows) are unchanged by this requirement.
+
+#### Scenario: Pages render fully styled without any third-party fetch
+
+- **WHEN** a browser loads any admin page with third-party requests blocked
+- **THEN** the page renders with the complete dark theme from local assets
+  only
+
 ## Data access rules
 
 - All mutations go through the `Mycelium.Core` context module; the web
@@ -206,5 +221,5 @@ approval decided by another user) within one refresh interval.
 Creating or editing projects, users, agents, resources, or credentials from
 the UI (bootstrap stays with `mix run -e`); per-user approval of new users;
 PubSub push updates; multi-project switching in one session; TLS termination
-and any deployment concern (the host owns the listener); styling beyond a
-minimal readable layout.
+and any deployment concern (the host owns the listener); theming beyond the
+single NVIDIA-build stylesheet (no per-user or per-project themes).

@@ -105,7 +105,10 @@ FORGE_LOGIN=alice PROJECT=demo mix run --no-start ../../../scripts/admin-key.exs
 ```
 
 It prints the api_key to use on the login page (once; store it where you
-keep secrets). Each user sees only their own project's data.
+keep secrets). Each user sees only their own project's data. Reach the UI
+by another name (a tailnet hostname) by starting the service with
+`MYCELIUM_WEB_HOST=<that name>` — the WebSocket origin check allows it
+plus localhost.
 
 ## Build the sandbox image
 

@@ -22,6 +22,9 @@ to its supervision tree. Configuration keys (all under
 `config :mycelium_web, Mycelium.Web.Endpoint`):
 
 - `url` — host/port binding for the admin UI; default port 4001.
+- `http` — listener binding; the host defaults to all interfaces.
+- `check_origin` — allowed WebSocket origins; the host configuration
+  derives them from `MYCELIUM_WEB_HOST` plus localhost loopback variants.
 - `live_view` — LiveView signing salt is supplied by the Component; the
   consumer MAY override.
 - `secret_key_base` — REQUIRED from the consumer; the endpoint refuses to

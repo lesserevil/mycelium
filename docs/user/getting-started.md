@@ -93,6 +93,20 @@ Key configuration (`config/dev.exs`):
 | `:mycelium_service, :bearer_token` | Optional bearer token for the supervisor protocol (nil = off) |
 | `:mycelium_orchestration, :mycelium_endpoint` | The address sandboxes use to reach this host — `http://host.openshell.internal:4000`, which OpenShell's proxy DNS resolves to the gateway host |
 
+## Admin web UI
+
+The service also hosts the Phoenix LiveView admin UI on `0.0.0.0:4001`.
+Log in with an api_key credential — the UI cannot mint keys (0.1 non-goal),
+so create one with the bootstrap script:
+
+```console
+cd components/mycelium-service/implementation
+FORGE_LOGIN=alice PROJECT=demo mix run --no-start ../../../scripts/admin-key.exs
+```
+
+It prints the api_key to use on the login page (once; store it where you
+keep secrets). Each user sees only their own project's data.
+
 ## Build the sandbox image
 
 Every allowlisted image must provide `tailcat`, `curl`, and `jq` on PATH, the

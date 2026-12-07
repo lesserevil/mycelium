@@ -67,3 +67,15 @@ walkthrough:
 
 stop:
 	-@pkill -f "[m]ix run --no-halt"
+	@for i in 1 2 3 4 5; do \
+	  pgrep -f "[m]ix run --no-halt" >/dev/null || break; \
+	  sleep 1; \
+	done; \
+	if pgrep -af "[m]ix run --no-halt"; then \
+	  echo "STILL RUNNING — use: pkill -9 -f \"[m]ix run --no-halt\""; \
+	fi; \
+	if ss -tln 2>/dev/null | grep -E ':4000|:4001'; then \
+	  echo "STILL BOUND — see ports above"; \
+	else \
+	  echo "stopped: no service processes, 4000/4001 free"; \
+	fi

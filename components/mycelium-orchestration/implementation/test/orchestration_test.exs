@@ -80,7 +80,7 @@ defmodule Mycelium.OrchestrationTest do
     Repo.get_by!(Mycelium.Core.Sandbox, subject_type: :resource, subject_id: resource.id)
   end
 
-  defp agent_sandbox!(project, agent) do
+  defp agent_sandbox!(_project, agent) do
     {:ok, sandbox} =
       %Mycelium.Core.Sandbox{}
       |> Mycelium.Core.Sandbox.changeset(%{
@@ -240,7 +240,7 @@ defmodule Mycelium.OrchestrationTest do
     project = project!()
     user = bootstrap_user!(project)
     source = agent!(project, user, "main")
-    source_sandbox = agent_sandbox!(project, source)
+    _source_sandbox = agent_sandbox!(project, source)
     destination_sandbox = resource_sandbox!(project, source, "db")
 
     client = fake_client(%{})
@@ -265,7 +265,7 @@ defmodule Mycelium.OrchestrationTest do
     project = project!()
     user = bootstrap_user!(project)
     source = agent!(project, user, "main")
-    source_sandbox = agent_sandbox!(project, source)
+    _source_sandbox = agent_sandbox!(project, source)
 
     responses = %{
       create_sandbox: gateway_record("gw-sbx-9", "SANDBOX_PHASE_PENDING"),

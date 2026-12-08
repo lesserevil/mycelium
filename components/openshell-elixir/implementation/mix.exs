@@ -8,5 +8,6 @@ defmodule Openshell.MixProject do
       deps: [{:grpc, "~> 1.1"}, {:protobuf, "~> 0.14"}]
     ]
   end
-  def application, do: [extra_applications: [:logger]]
+  def application,
+    do: [extra_applications: [:logger, :public_key, :crypto]]
 end

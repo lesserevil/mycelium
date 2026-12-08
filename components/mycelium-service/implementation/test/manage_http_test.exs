@@ -5,7 +5,6 @@ defmodule Mycelium.Service.ManageHTTPTest do
 
   import Ecto.Adapters.SQL.Sandbox, only: [start_owner!: 2, stop_owner: 1]
   import Plug.Conn, only: [put_req_header: 3]
-  import Plug.Test
 
   alias Mycelium.Core
   alias Mycelium.Core.Repo

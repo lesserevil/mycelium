@@ -41,7 +41,7 @@ defmodule Mycelium.Web.Live.ResourcesLive do
 
   def handle_event("update", params, socket) do
     attrs = %{
-      "id" => params["id"] && String.to_integer(params["id"]),
+      "id" => params["row_id"] && String.to_integer(params["row_id"]),
       "name" => params["name"],
       "kind" => params["kind"],
       "protocol" => params["protocol"]
@@ -125,7 +125,7 @@ defmodule Mycelium.Web.Live.ResourcesLive do
             <td>{resource["gateway_sandbox_name"]}</td>
             <td>
               <form class="inline" phx-submit="update">
-                <input type="hidden" name="id" value={resource["id"]} />
+                <input type="hidden" name="row_id" value={resource["id"]} />
                 <input type="text" name="name" value={resource["name"]} required />
                 <input type="text" name="kind" value={resource["kind"]} />
                 <input type="text" name="protocol" value={resource["protocol"]} />

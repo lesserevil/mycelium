@@ -23,7 +23,7 @@ defmodule Mycelium.Web.Live.AgentsLive do
     end
   end
 
-  def handle_event("update", %{"id" => id, "name" => name}, socket) do
+  def handle_event("update", %{"row_id" => id, "name" => name}, socket) do
     attrs = %{"id" => String.to_integer(id), "name" => name}
 
     case Api.call(socket.assigns.current_user, "agents.update", attrs) do
@@ -78,7 +78,7 @@ defmodule Mycelium.Web.Live.AgentsLive do
             <td>{agent["gateway_state"]}</td>
             <td>
               <form class="inline" phx-submit="update">
-                <input type="hidden" name="id" value={agent["id"]} />
+                <input type="hidden" name="row_id" value={agent["id"]} />
                 <input type="text" name="name" value={agent["name"]} required />
                 <button class="ghost" type="submit">Rename</button>
               </form>

@@ -174,7 +174,8 @@ defmodule Openshell.ClientTest do
   end
 
   defp keyword_opts(map) when is_map(map) do
-    Enum.map(map, fn {key, value} -> {String.to_existing_atom(key), value} end)
+    # Test keys are fixed strings; to_existing_atom is seed-order fragile.
+    Enum.map(map, fn {key, value} -> {String.to_atom(key), value} end)
   end
 
   defp rpc_error(code, message) do

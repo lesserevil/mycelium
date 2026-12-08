@@ -149,7 +149,7 @@ defmodule Mycelium.ManageTest do
   test "connections.create reports auto versus queued, and state transitions work" do
     project = project!("connections")
     {owner1, key1} = user!(project, "owner-1")
-    {owner2, key2} = user!(project, "owner-2", approved_by: owner1)
+    {owner2, _key2} = user!(project, "owner-2", approved_by: owner1)
     agent_a1 = agent!(project, owner1, "a1")
     agent_a2 = agent!(project, owner1, "a2")
     agent_b = agent!(project, owner2, "b1")
@@ -189,7 +189,7 @@ defmodule Mycelium.ManageTest do
   test "blank and missing values are refused by core" do
     project = project!("invalid")
     {user, key} = user!(project, "invalid-user")
-    agent = agent!(project, user, "invalid-agent")
+    _agent = agent!(project, user, "invalid-agent")
 
     assert {:error, %{code: :refused}} = Manage.call(key, "agents.create", %{"name" => "  "})
     assert {:error, %{code: :refused}} = Manage.call(key, "users.create", %{})

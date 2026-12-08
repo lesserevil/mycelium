@@ -335,13 +335,7 @@ test "delete_agent refuses while active connections reference it, then cascades"
          ) == 0
 end
 
-defp where_agent(query, agent_id) do
-  import Ecto.Query, only: [from: 2]
-  from(s in query, where: s.subject_type == :agent and s.subject_id == ^agent_id)
-end
-
 test "delete_agent cascades pending approvals referencing its connections" do
-  import Ecto.Query, only: [from: 2]
 
   project = project!()
   owner = bootstrap_user!(project)

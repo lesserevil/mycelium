@@ -169,7 +169,7 @@ defmodule Mycelium.ServiceTest do
     source = agent!(project, user, "main")
 
     {:ok, source_sandbox} = Core.create_sandbox(:agent, source.id, %{"image" => @image})
-    {:ok, bound} = Core.bind_sandbox_gateway(source_sandbox, "gw-svc-2", @image)
+    {:ok, _bound} = Core.bind_sandbox_gateway(source_sandbox, "gw-svc-2", @image)
 
     {:ok, resource, :policy_auto} =
       Core.request_resource(project, source, %{"name" => "db", "kind" => "database",

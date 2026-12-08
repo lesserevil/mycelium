@@ -55,7 +55,7 @@ defmodule Mycelium.WebTest do
   # The exact dance a browser does: GET /login, take the form's CSRF token,
   # POST it in the form body with the session cookie. (A header token would
   # not have caught the missing body parser.)
-  defp post_login(conn, key) do
+  defp post_login(_conn, key) do
     page = get(build_conn(), "/login")
     html = html_response(page, 200)
     [token] = Regex.run(~r/name="_csrf_token" value="([^"]*)"/, html, capture: :all_but_first)
@@ -204,7 +204,7 @@ defmodule Mycelium.WebTest do
     {:ok, view, _html} = live(conn, "/agents")
 
     view
-    |> form("form[phx-submit='update']", %{"id" => agent.id, "name" => "new-name"})
+    |> form("form[phx-submit='update']", %{"row_id" => agent.id, "name" => "new-name"})
     |> render_submit()
 
     assert render(view) =~ "Agent renamed."

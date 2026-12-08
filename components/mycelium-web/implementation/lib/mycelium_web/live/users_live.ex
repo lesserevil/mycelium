@@ -23,7 +23,7 @@ defmodule Mycelium.Web.Live.UsersLive do
     end
   end
 
-  def handle_event("update", %{"id" => id, "forge_login" => login}, socket) do
+  def handle_event("update", %{"row_id" => id, "forge_login" => login}, socket) do
     attrs = %{"id" => String.to_integer(id), "forge_login" => login}
 
     case Api.call(socket.assigns.current_user, "users.update", attrs) do
@@ -76,7 +76,7 @@ defmodule Mycelium.Web.Live.UsersLive do
             <td>{user["inserted_at"]}</td>
             <td>
               <form class="inline" phx-submit="update">
-                <input type="hidden" name="id" value={user["id"]} />
+                <input type="hidden" name="row_id" value={user["id"]} />
                 <input type="text" name="forge_login" value={user["forge_login"]} required />
                 <button class="ghost" type="submit">Rename</button>
               </form>

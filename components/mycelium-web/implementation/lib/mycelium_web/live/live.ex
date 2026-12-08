@@ -12,7 +12,9 @@ defmodule Mycelium.Web.Live do
   defmacro __using__(_opts) do
     quote do
       use Phoenix.LiveView, layout: {Mycelium.Web.Layouts, :app}
-      import Mycelium.Web.Live, only: [schedule_refresh: 1, changeset_message: 1]
+
+      import Mycelium.Web.Live,
+        only: [schedule_refresh: 1, changeset_message: 1, flash_message: 1, flash_tone: 1]
     end
   end
 
@@ -37,4 +39,10 @@ defmodule Mycelium.Web.Live do
         |> Enum.join("; ")
     end
   end
+
+  @doc "The flash text for a page: error first, then info."
+  def flash_message(flash), do: flash["error"] || flash["info"]
+
+  @doc "The flash tone matching `flash_message/1`."
+  def flash_tone(flash), do: if(flash["error"], do: "error", else: "info")
 end

@@ -15,7 +15,7 @@ defmodule Mycelium.Web.Components do
       <a href="/resources">Resources</a>
       <form method="post" action="/logout">
         <input type="hidden" name="_csrf_token" value={Plug.CSRFProtection.get_csrf_token()} />
-        <button class="ghost" type="submit">Log out ({@current_user.forge_login})</button>
+        <button class="ghost" type="submit">Log out ({@current_user["forge_login"]})</button>
       </form>
     </nav>
     """

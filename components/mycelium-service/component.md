@@ -27,6 +27,12 @@ requires:
     dependency_kind: runtime
     optional: false
     constraints: []
+  - requirement_id: manage-api
+    capability: mycelium.mycelium-manage
+    version_range: ">=0.1,<1"
+    dependency_kind: runtime
+    optional: false
+    constraints: []
   - requirement_id: web-admin
     capability: mycelium.mycelium-web
     version_range: ">=0.1,<1"
@@ -187,9 +193,44 @@ extension.
 - **THEN** the supervisor stops that tunnel and listener within one poll
   interval
 
+## Management API
+
+The service exposes the `mycelium.mycelium-manage` capability over HTTP:
+a thin JSON adapter at `POST /mycelium/v1/manage/session` and, under
+`/mycelium/v1/manage/*`, endpoints mapping one-to-one to the operations
+documented in that capability's interface. The adapter owns transport
+concerns only — authentication material extraction, status-code mapping,
+JSON encoding; the operation semantics (authentication, scoping, trust
+rules) live in the manage capability. This is the only path by which
+user-facing clients touch the domain: clients SHALL NOT reach the core
+context or its Repo by any other route.
+
+### Requirement: The HTTP adapter is thin and faithful
+
+The adapter SHALL forward the request's `Authorization: Bearer <api_key>`
+credential (or, for the session endpoint, the body secret) to
+`Mycelium.Manage.call/3` unmodified, and map its results: `:unauthorized`
+→ 401, `:not_found` → 404, `:refused` → 422 with the API's message,
+`:invalid` → 400, success → 200 (201 for created outcomes, 202 for
+queued). The adapter SHALL add no authorization, scoping, or mutation
+logic of its own — anything it needs beyond forwarding is a missing
+operation in the manage capability, not adapter code.
+
+#### Scenario: A queued creation maps to 202 with the outcome
+
+- **WHEN** a connection request between different owners is submitted
+- **THEN** the response is 202 with the queued outcome, and the approval
+  appears in the queue for the destination's owner
+
+#### Scenario: The adapter adds nothing
+
+- **WHEN** the same operation is invoked through the UI socket path with
+  the same key
+- **THEN** the observable effect is identical to the HTTP path
+
 ## Non-goals for 0.1.0
 
-User-facing APIs (project/user/agent management endpoints), gateway sandbox
-stop/start/exec, connection ports, and multi-replica deployments. (The
-approval workflows UI moved into scope as the `mycelium-web` Component,
-hosted here.)
+Gateway sandbox stop/start/exec, connection ports, and multi-replica
+deployments. (User-facing management APIs and the approval workflows UI
+are now in scope: the management API here, and the `mycelium-web`
+Component hosted here.)

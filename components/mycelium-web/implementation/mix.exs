@@ -28,7 +28,8 @@ defmodule MyceliumWeb.MixProject do
       {:plug, "~> 1.16"},
       {:bandit, "~> 1.5"},
       {:jason, "~> 1.4"},
-      {:mycelium_core, path: "../../mycelium-core/implementation"}
+      # The management API is the UI's only path to application work.
+      {:mycelium_manage, path: "../../mycelium-manage/implementation"}
     ]
 
     # LiveViewTest needs an HTML parser to render element queries.

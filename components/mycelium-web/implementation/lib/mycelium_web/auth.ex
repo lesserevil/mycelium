@@ -2,61 +2,43 @@ defmodule Mycelium.Web.Auth do
   @moduledoc """
   api_key login, session resolution, and the LiveView mount guard.
 
-  Login exchanges an `api_key` credential's secret for the owning user.
-  Unapproved users and unknown secrets are indistinguishable (`:invalid`).
+  Login resolves the secret **through the management API** (`session.resolve`)
+  — the web component holds no domain access. The session carries the
+  presented key, which every subsequent API call forwards; the manage
+  capability re-authorizes each call, so the session is display state only.
   """
 
-  import Ecto.Query
-  alias Mycelium.Core.{Credential, Repo, User}
+  alias Mycelium.Web.Api
 
   @doc """
-  Resolve an api_key secret to an approved user: `{:ok, user}` or
-  `{:error, :invalid}`. Secrets are compared with `Plug.Crypto.secure_compare`.
+  Resolve an api_key secret through the management API: `{:ok, user_map}`
+  or `{:error, :invalid}`. Unapproved users and unknown secrets are
+  indistinguishable.
   """
-  @spec login(binary, module) :: {:ok, User.t()} | {:error, :invalid}
-  def login(secret, repo) when is_binary(secret) do
-    candidates =
-      repo.all(
-        from c in Credential,
-          where: c.kind == :api_key,
-          select: {c.material, c.user_id}
-      )
-
-    with {:ok, user_id} <- find_material(candidates, secret),
-         %User{approved: true} = user <- repo.get(User, user_id) do
-      {:ok, user}
-    else
-      _ -> {:error, :invalid}
-    end
-  end
-
-  def login(_secret, _repo), do: {:error, :invalid}
-
-  defp find_material(candidates, secret) do
-    case Enum.find(candidates, fn {material, _} ->
-           Plug.Crypto.secure_compare(material || "", secret)
-         end) do
-      {_, user_id} -> {:ok, user_id}
-      nil -> {:error, :not_found}
-    end
-  end
-
-  @doc """
-  Resolve the session's user id to an existing approved user: `{:ok, user}`
-  or `{:error, :unauthenticated}`.
-  """
-  @spec current_user(%{optional(binary) => term}, module) ::
-          {:ok, User.t()} | {:error, :unauthenticated}
-  def current_user(session, repo) when is_map(session) do
-    case session do
-      %{"user_id" => id} ->
-        case repo.get(User, id) do
-          %User{approved: true} = user -> {:ok, user}
-          _ -> {:error, :unauthenticated}
-        end
+  @spec login(binary) :: {:ok, map} | {:error, :invalid}
+  def login(secret) when is_binary(secret) do
+    case Mycelium.Manage.call(nil, "session.resolve", %{"secret" => secret}) do
+      {:ok, %{"user" => user}} ->
+        {:ok, user}
 
       _ ->
-        {:error, :unauthenticated}
+        {:error, :invalid}
+    end
+  end
+
+  def login(_secret), do: {:error, :invalid}
+
+  @doc """
+  Resolve the signed session to the acting user: `{:ok, user_map}` (with
+  the forwarded `api_key`) or `{:error, :unauthenticated}`.
+  """
+  @spec current_user(map) :: {:ok, map} | {:error, :unauthenticated}
+  def current_user(session) when is_map(session) do
+    with %{"user_id" => id, "forge_login" => login, "api_key" => key}
+         when is_integer(id) and is_binary(login) and is_binary(key) <- session do
+      {:ok, %{"id" => id, "forge_login" => login, "api_key" => key}}
+    else
+      _ -> {:error, :unauthenticated}
     end
   end
 
@@ -64,7 +46,7 @@ defmodule Mycelium.Web.Auth do
   The `on_mount` hook enforcing authentication for the admin live_session.
   """
   def on_mount(:ensure_user, _params, session, socket) do
-    case current_user(session, Repo) do
+    case current_user(session) do
       {:ok, user} ->
         {:cont, Phoenix.Component.assign(socket, :current_user, user)}
 

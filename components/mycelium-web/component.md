@@ -12,8 +12,8 @@ provides:
       uri: interfaces/mycelium-web.md
       pin: null
 requires:
-  - requirement_id: core-domain
-    capability: mycelium.mycelium-core
+  - requirement_id: manage-api
+    capability: mycelium.mycelium-manage
     version_range: ">=0.1,<1"
     dependency_kind: runtime
     optional: false
@@ -72,22 +72,24 @@ flowchart LR
 | Hex package name | `mycelium_web` |
 | Module namespace | `Mycelium.Web` |
 | UI stack | Phoenix LiveView (HEEx templates); endpoint adapter `Bandit` |
-| Hex dependencies | `phoenix`, `phoenix_live_view`, `phoenix_html`, `plug`, `jason`, `bandit` — no other runtime deps |
+| Hex dependencies | `phoenix`, `phoenix_live_view`, `phoenix_html`, `plug`, `jason`, `bandit` — no other runtime deps; **no core-domain dependency** |
+| Data access | Every read and mutation goes through the service's management API over HTTP (`:httpc` + Jason; configured base URL). The Component SHALL NOT depend on the core domain, its context, or its Repo — no backdoors |
 | Asset policy | Zero Node build chain: serve `phoenix.js` and `phoenix_live_view.min.js` from the Hex packages' `priv/static`; presentation styling lives in one static stylesheet (`priv/static/assets/app.css`) implementing the NVIDIA-build look: near-black canvas, NVIDIA-green accents, dark card surfaces with thin borders, uppercase tracked headings, sharp corners |
-| Auth 0.1 | Login exchanges an `api_key` credential for a signed session cookie; approved users only |
+| Auth 0.1 | Login exchanges an `api_key` credential for a signed session cookie via the management API; the session carries the presented key, which the server forwards as the Bearer credential on every API call |
 | Hosting | The consuming application supervises `Mycelium.Web.Endpoint` (default port 4001, configurable) |
 
 ## Authentication
 
 ### Requirement: Login exchanges an api_key credential for a session
 
-`POST /login` SHALL accept an `api_key` credential secret, resolve it to
-exactly one user whose credential kind is `api_key`, refuse users whose
-`approved` flag is false (401, indistinguishable from a bad key), and on
-success establish a signed session cookie naming the user. `POST /logout`
-SHALL clear the session. Login pages and the session cookie SHALL use the
-standard Plug session and CSRF protections; failures SHALL NOT reveal
-whether the key or the approval state failed.
+`POST /login` SHALL accept an `api_key` credential secret, resolve it
+**through the management API's session endpoint** to an approved user,
+refuse failures (401, indistinguishable between a bad key and an
+unapproved user — the API returns the same shape for both), and on success
+establish a signed session cookie naming the user and carrying the
+presented key for forwarded authorization. `POST /logout` SHALL clear the
+session. Login pages and the session cookie SHALL use the standard Plug
+session and CSRF protections.
 
 #### Scenario: Valid key of an approved user logs in
 
@@ -134,11 +136,12 @@ SHALL link to its list page.
 
 The approvals page SHALL list pending approvals of the user's project with
 their kind, requester, target, and age, each with Approve and Deny actions
-that call `Mycelium.Core.decide_approval/3` with the logged-in user as the
-decider. Core's own trust rules apply unchanged: a user who is not the
-destination agent's owner SHALL see the decision refused by core, and the UI
-SHALL surface that refusal without retrying. Decided approvals SHALL remain
-visible with their decision, decider, and timestamp.
+that go through the management API's decide endpoint (which applies
+`Mycelium.Core.decide_approval/3` with the authenticated user as the
+decider). Core's own trust rules apply unchanged: a user who is not the
+destination agent's owner SHALL see the decision refused by the API, and
+the UI SHALL surface that refusal without retrying. Decided approvals
+SHALL remain visible with their decision, decider, and timestamp.
 
 #### Scenario: Destination owner approves a queued connection
 
@@ -153,13 +156,53 @@ visible with their decision, decider, and timestamp.
   decision on a `connect_agents` approval
 - **THEN** the UI shows core's refusal and the approval remains pending
 
-### Requirement: Active connections can be revoked
+### Requirement: The project's primitives are creatable from the UI
 
-The connections page SHALL list the user's project's connections with
-source, destination, protocol, state, and tailcat custody when present. An
-active connection SHALL offer Revoke, which calls
-`Mycelium.Core.set_connection_state/3` to move it to `revoked`. Revoked and
-closed connections SHALL remain listed with their state.
+The admin pages SHALL offer create flows backed by the management API's
+create endpoints (which apply the core mutations under the authenticated
+user's identity), scoped to the logged-in user's project:
+
+- **Agents** — a create form (name) posting to the agents create endpoint.
+- **Users** — a create form (forge login) posting to the users create
+  endpoint; the API makes the authenticated user the approving user.
+- **Resources** — a create form (name, kind, protocol, image, requesting
+  agent) posting to the resources create endpoint; the UI SHALL show which
+  outcome the API returned — the resource created by policy or an
+  `add_resource` approval queued.
+- **Connections** — a create form (source agent, destination agent or
+  resource, protocol) posting to the connections create endpoint; the UI
+  SHALL show whether the connection auto-activated or queued a
+  `connect_agents` approval for the destination owner.
+
+A refused create (API 422) SHALL surface the API's message without
+retrying. Deletes and attribute-editing are not offered in 0.1 — they
+require new core mutations (queue item CORE-001).
+
+#### Scenario: Creating an agent from the UI
+
+- **WHEN** the user submits the agent form with a name
+- **THEN** `add_agent/3` runs with the logged-in user as owner and the new
+  agent appears in the list
+
+#### Scenario: A cross-owner connection request queues an approval
+
+- **WHEN** the user creates a connection whose destination agent has a
+  different owner
+- **THEN** the UI reports that an approval was queued, the approval queue
+  shows it, and the destination owner can decide it there
+
+#### Scenario: A resource request reports its outcome
+
+- **WHEN** the user submits the resource form for a policy-allowed image
+- **THEN** the resource is created and listed; for a non-allowlisted image
+  the UI reports that an approval was queued instead
+
+### Requirement: Connections can be revoked or closed
+
+The connections page SHALL offer Revoke and Close on active connections,
+calling the management API's connection-state endpoint (which applies
+`Mycelium.Core.set_connection_state/3`). Revoked and closed connections
+SHALL remain listed with their state.
 
 #### Scenario: Revoke moves an active connection to revoked
 
@@ -209,17 +252,22 @@ each page shows) are unchanged by this requirement.
 
 ## Data access rules
 
-- All mutations go through the `Mycelium.Core` context module; the web
-  Component SHALL NOT insert into or update schema tables directly.
-- Reads MAY query the core schemas through the domain's Repo; the consuming
-  application owns Repo supervision and configuration.
-- The web Component SHALL NOT call the OpenShell gateway or tailcat; it
-  renders cached state the core domain stores.
+- The web Component SHALL NOT depend on the core domain: no `Mycelium.Core`
+  imports, no Repo access, no direct schema queries. All reads and mutations
+  go through the service's management API over HTTP, authenticated with the
+  logged-in user's forwarded api_key — the service resolves the actor and
+  applies the trust rules at the boundary.
+- API failures (connection refused, 5xx) SHALL surface as a page-level
+  error message; the UI SHALL NOT retry mutations automatically.
+- The web Component SHALL NOT call the OpenShell gateway or tailcat; the
+  API responses carry the cached state the core domain stores.
 
 ## Non-goals for 0.1.0
 
-Creating or editing projects, users, agents, resources, or credentials from
-the UI (bootstrap stays with `mix run -e`); per-user approval of new users;
-PubSub push updates; multi-project switching in one session; TLS termination
-and any deployment concern (the host owns the listener); theming beyond the
-single NVIDIA-build stylesheet (no per-user or per-project themes).
+Deleting or attribute-editing projects, users, agents, resources, or
+credentials from the UI (needs new core mutations — queue item CORE-001);
+per-user approval of new users beyond the create flow's approver;
+PubSub push updates; multi-project switching in one session; TLS
+termination and any deployment concern (the host owns the listener);
+theming beyond the single NVIDIA-build stylesheet (no per-user or
+per-project themes).

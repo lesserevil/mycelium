@@ -28,6 +28,7 @@ defmodule MyceliumService.MixProject do
       {:jason, "~> 1.4"},
       {:mycelium_core, path: "../../mycelium-core/implementation"},
       {:mycelium_orchestration, path: "../../mycelium-orchestration/implementation"},
+      {:mycelium_manage, path: "../../mycelium-manage/implementation"},
       {:mycelium_web, path: "../../mycelium-web/implementation"}
     ]
   end

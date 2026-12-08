@@ -9,8 +9,10 @@ namespace.
 
 - This is a library Component: the consuming application owns supervision,
   configuration, and listening. Nothing in `Mycelium.Web` starts itself.
-- The endpoint serves HTML and LiveView traffic only; JSON APIs are not part
-  of this surface in 0.1.
+- The endpoint serves HTML and LiveView traffic only; the JSON API for
+  application work lives in the service's HTTP adapter over
+  `mycelium.mycelium-manage` — the UI consumes that API, it does not
+  duplicate it.
 
 ## Exported modules and symbols
 
@@ -38,11 +40,11 @@ Phoenix router exposing exactly:
 - `GET /login` and `POST /login` — the api_key login form and handler.
 - `POST /logout` — clears the session.
 - `GET /` — dashboard LiveView.
-- `GET /approvals` — approval-queue LiveView; `POST /approvals/:id/decide`
-  is handled by the LiveView, not a controller route.
-- `GET /connections` — connections LiveView (revoke handled in the
-  LiveView).
-- `GET /agents`, `GET /users`, `GET /resources` — read-only registry
+- `GET /approvals` — approval-queue LiveView; decide is handled by the
+  LiveView, not a controller route.
+- `GET /connections` — connections LiveView (create, revoke, close handled
+  in the LiveView).
+- `GET /agents`, `GET /users`, `GET /resources` — list-and-create
   LiveViews.
 
 All routes except `/login` sit in a `live_session` that requires an
@@ -50,20 +52,30 @@ authenticated approved user via an `on_mount` hook.
 
 ### `Mycelium.Web.Auth`
 
-- `login/2` — `login(secret, repo)` resolves an `api_key` credential secret
-  to an approved user: `{:ok, user}` or `{:error, :invalid}` (unapproved and
-  unknown secrets return the same `:invalid`).
-- `current_user/2` — `current_user(session, repo)` resolves the session's
-  user id to an existing approved user: `{:ok, user}` or `{:error, :unauthenticated}`.
+- `login/1` — `login(secret)` resolves an api_key secret **through the
+  management API's session operation**: `{:ok, user_map}` or
+  `{:error, :invalid}` (unapproved and unknown secrets return the same
+  `:invalid`).
+- `current_user/1` — `current_user(session)` resolves the signed session to
+  the acting user map (id, forge_login, and the forwarded `api_key`):
+  `{:ok, user_map}` or `{:error, :unauthenticated}`.
 - `on_mount/4` — the LiveView `on_mount` hook enforcing the above; mounts
   the current user as `:current_user` or redirects to `/login`.
 
+### `Mycelium.Web.Api`
+
+- `call/3` — `call(actor, operation, params)` runs one management API
+  operation as the session's user by forwarding the session's `api_key` to
+  `Mycelium.Manage.call/3`; returns `{:ok, body}` or `{:error, message}`.
+  This is the web Component's only path to application work.
+
 ### LiveView modules
 
-`Mycelium.Web.Live.{DashboardLive, ApprovalsLive, ConnectionsLive, AgentsLive,
-UsersLive, ResourcesLive}` — each mounts from the current user's project
-scope, exposes the actions its page names in the component specification
-(decide, revoke), and refreshes on a fixed interval while connected.
+`Mycelium.Web.Live.{DashboardLive, ApprovalsLive, ConnectionsLive,
+AgentsLive, UsersLive, ResourcesLive}` — each mounts from the current
+user's project scope (as resolved by the API from the forwarded key),
+exposes the actions its page names in the component specification (create,
+decide, revoke, close), and refreshes on a fixed interval while connected.
 
 ### `Mycelium.Web.Live` (base)
 
@@ -71,9 +83,11 @@ scope, exposes the actions its page names in the component specification
 
 - `schedule_refresh/1` — schedules the next `:refresh` tick on connect.
 - `changeset_message/1` — first human-readable message from a refused
-  changeset.
+  changeset (used by transports that surface core changesets).
+- `flash_message/1`, `flash_tone/1` — flash text/tone helpers.
 
 ## Non-goals for 0.1.0
 
-JSON management endpoints, PubSub broadcasting, multi-project sessions, and
+JSON management endpoints in the web component itself (they live in the
+service's HTTP adapter), PubSub broadcasting, multi-project sessions, and
 any gateway or tailcat interaction.

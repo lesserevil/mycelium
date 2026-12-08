@@ -135,6 +135,9 @@
     "components/mycelium-core": [
       "+flavor://literate-ai/build-mix"
     ],
+    "components/mycelium-manage": [
+      "+flavor://literate-ai/build-mix"
+    ],
     "components/mycelium-orchestration": [
       "+flavor://literate-ai/build-mix"
     ],

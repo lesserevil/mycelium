@@ -6,7 +6,7 @@
 IMAGE ?= mycelium/agent-base:0.1
 PG_ADMIN := sudo -n -u postgres psql -XqAt
 SERVICE_DIR := components/mycelium-service/implementation
-COMPONENTS := openshell-elixir mycelium-core mycelium-orchestration mycelium-service mycelium-web
+COMPONENTS := openshell-elixir mycelium-core mycelium-manage mycelium-orchestration mycelium-service mycelium-web
 
 .PHONY: help quickstart check db migrate image test service walkthrough stop
 

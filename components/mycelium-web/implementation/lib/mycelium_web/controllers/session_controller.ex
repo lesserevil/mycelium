@@ -16,10 +16,12 @@ defmodule Mycelium.Web.SessionController do
   def new(conn, _params), do: render(conn, :login, error: nil)
 
   def create(conn, %{"secret" => secret}) do
-    case Mycelium.Web.Auth.login(secret, Mycelium.Core.Repo) do
+    case Mycelium.Web.Auth.login(secret) do
       {:ok, user} ->
         conn
-        |> put_session(:user_id, user.id)
+        |> put_session(:user_id, user["id"])
+        |> put_session(:forge_login, user["forge_login"])
+        |> put_session(:api_key, secret)
         |> Phoenix.Controller.redirect(to: "/")
 
       {:error, :invalid} ->

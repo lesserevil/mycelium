@@ -94,8 +94,8 @@ defmodule Mycelium.WebTest do
     assert html_response(conn, 401) =~ "not accepted"
 
     # The Auth boundary itself: unknown and malformed secrets are the same error.
-    assert Mycelium.Web.Auth.login("no-such-key", Repo) == {:error, :invalid}
-    assert Mycelium.Web.Auth.login(1234, Repo) == {:error, :invalid}
+    assert Mycelium.Web.Auth.login("no-such-key") == {:error, :invalid}
+    assert Mycelium.Web.Auth.login(1234) == {:error, :invalid}
   end
 
   # -- mount guard -----------------------------------------------------------
@@ -147,7 +147,7 @@ defmodule Mycelium.WebTest do
     |> element("button[phx-value-id='#{approval.id}'][phx-value-decision='approve']")
     |> render_click()
 
-    assert render(view) =~ "Approval approved."
+    assert render(view) =~ "Approval decided."
 
     {:ok, page, _} = live(conn, "/connections")
     assert render(page) =~ "active"
@@ -187,7 +187,7 @@ defmodule Mycelium.WebTest do
     conn = login_conn(conn, key)
     {:ok, view, _html} = live(conn, "/connections")
 
-    view |> element("button[phx-value-id='#{connection.id}']") |> render_click()
+    view |> element("button[phx-value-id='#{connection.id}'][phx-value-state='revoked']") |> render_click()
 
     assert render(view) =~ "Connection revoked."
     assert %{state: :revoked} = Repo.reload!(connection)

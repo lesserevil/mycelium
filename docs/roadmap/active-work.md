@@ -61,27 +61,28 @@ queue item or let `docs/roadmap/` become a plan archive.
 
 ### [ ] API-003 — User-facing management surface
 
-- **Owner:** mycelium-web / mycelium-service
+- **Owner:** mycelium-manage / mycelium-web / mycelium-service
 - **Direction:** A web admin UI (user direction: Phoenix LiveView) so the
-  domain is drivable by humans without `mix run -e`. New Component
-  `mycelium-web` (namespace `Mycelium.Web`, Phoenix LiveView over a Bandit
-  endpoint, no Node build chain); `mycelium-service` hosts and supervises the
-  endpoint. Auth 0.1: login with an `api_key` credential → signed session
-  cookie; approved users only; each user sees only their own project's data.
-- **Conclusion:** Spec first (`components/mycelium-web/component.md`), then
-  generate; mutations only through `Mycelium.Core` (core already enforces the
-  destination-owner rule inside `decide_approval/3`); approvals and connection
-  revocation are the 0.1 mutations; live updates via server-side refresh
-  intervals, no PubSub.
+  domain is drivable by humans without `mix run -e` — and per later user
+  direction, **all application work goes through the API: no backdoors**.
+  The management API is its own Component (`mycelium-manage`:
+  `Mycelium.Manage.call/3`, one documented operation set); the service
+  exposes it over HTTP; the UI's socket events call the same operations.
+  The web Component holds no core/Repo access. Auth 0.1: login with an
+  `api_key` credential; the session carries the presented key, forwarded
+  on every call; each user sees only their own project's data.
+- **Conclusion:** Specs locked (manage/web/service); the UI covers
+  create/list/decide/revoke/close for agents, users, resources,
+  connections, approvals using only manage operations. Deletes and
+  attribute-editing need new core mutations — queue item CORE-001.
 - **Depends on:** none
-- **Next action:** Author and lock the `mycelium-web` component specification,
-  then amend the `mycelium-service` spec to host it.
+- **Next action:** Land the wired-through-API UI and the HTTP adapter
+  evidence, then close out with the live walkthrough.
 - **Implementation:**
-  - [ ] Author + lock `components/mycelium-web/component.md` and its interface.
-  - [ ] Amend `mycelium-service` spec: host the web endpoint, drop the
-        approval-UI non-goal.
-  - [ ] Generate and build the component.
-  - [ ] Login (api_key → session), dashboard, approvals, connections pages.
+  - [x] Author + lock the component specs (manage/web/service).
+  - [x] Generate and build the components.
+  - [x] Login (api_key → session), dashboard, approvals, connections pages.
+  - [x] Create flows for agents, users, resources, connections.
 - **Evidence:**
   - [ ] Approval queue operable over HTTP (decide an approval from the UI).
   - [ ] Live check: a non-owner cannot decide another user's queued
@@ -102,3 +103,16 @@ release-visible outcome to `CHANGELOG.md`; Git preserves prior queue states.
 - **Next action:** Produce the evidence-linked boundary inventory for
   `components/legacy-project-wrapper/implementation`.
 - **Evidence:** Phase 1.2 lift-and-shift identity `sha256:fc7e979ece58779118be73abb064ba4c5195830002800e05b7e17f229154004d`.
+
+### [ ] CORE-001 — Domain-level delete and edit mutations
+
+- **Priority:** P1
+- **Owner:** mycelium-core
+- **Direction:** The admin UI must offer full CRUD for the domain primitives; deletion and attribute-editing do not exist in the core context today.
+- **Conclusion:** Add trust-ruled mutations to Mycelium.Core: delete_agent (with rules for its sandbox rows and active connections), delete/edit resource, remove/edit user (un-approval semantics), edit agent name. Each mutation defines cascading cleanup in the component specification before generation.
+- **Depends on:** none
+- **Completion prerequisites:** none
+- **Implementation:**
+  - [ ] Spec the new mutations in mycelium-core's component.md and interface; generate; wire the admin UI pages to them.
+- **Evidence:**
+  - [ ] Live check: deleting an agent with an active connection cascades per the specified rules; a non-owner cannot delete another user's agent.

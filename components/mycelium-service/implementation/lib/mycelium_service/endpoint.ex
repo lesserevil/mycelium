@@ -9,23 +9,28 @@ defmodule Mycelium.Service.Endpoint.Auth do
 
   @impl true
   def call(conn, _opts) do
-    case Application.get_env(:mycelium_service, :bearer_token) do
-      nil ->
+    cond do
+      # The management API authenticates with the user's api_key at its own
+      # boundary; the supervisor protocol's bearer does not apply there.
+      manage_path?(conn.path_info) ->
         conn
 
-      token ->
-        case get_req_header(conn, "authorization") do
-          ["Bearer " <> ^token] ->
-            conn
+      skip?(Application.get_env(:mycelium_service, :bearer_token), conn) ->
+        conn
 
-          _ ->
-            conn
-            |> put_resp_content_type("application/json")
-            |> send_resp(401, ~s({"error":{"code":"unauthorized","message":"bearer token required"}}))
-            |> halt()
-        end
+      true ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(401, ~s({"error":{"code":"unauthorized","message":"bearer token required"}}))
+        |> halt()
     end
   end
+
+  defp skip?(nil, _conn), do: true
+  defp skip?(token, conn), do: get_req_header(conn, "authorization") == ["Bearer " <> token]
+
+  defp manage_path?(["mycelium", "v1", "manage" | _]), do: true
+  defp manage_path?(_), do: false
 
   # Runs before the JSON parser so auth can reject without reading the body.
   # Invoked via the :body_reader option, not a behaviour.
@@ -81,6 +86,8 @@ defmodule Mycelium.Service.Endpoint do
         error(conn, status, code, message)
     end
   end
+
+  forward("/mycelium/v1/manage", to: Mycelium.Service.Manage)
 
   match _ do
     if conn.halted do

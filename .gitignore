@@ -30,3 +30,4 @@ dist/
 components/*/implementation/deps/
 components/*/implementation/_build/
 opencode.json
+erl_crash.dump

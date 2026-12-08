@@ -175,6 +175,33 @@ input:focus {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
+/* Inline row forms (rename/save) next to action buttons. */
+form.inline { display: inline-flex; gap: 0.35rem; align-items: center; }
+form.inline input[type="text"] { max-width: 9rem; padding: 0.25rem 0.45rem; font-size: 0.85rem; }
+form.create {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 0.8rem 1rem;
+  margin: 0 0 1rem;
+}
+form.create input[type="text"], form.create select {
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  padding: 0.4rem 0.6rem;
+  font-size: 0.9rem;
+}
+form.create input:focus, form.create select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
 /* Flash lines. */
 .flash {
   border: 1px solid var(--border-strong);

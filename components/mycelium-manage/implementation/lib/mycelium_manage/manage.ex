@@ -19,9 +19,11 @@ defmodule Mycelium.Manage do
           required(:message) => String.t()
         }
 
-  @ops ~w(session.resolve summary.get agents.list agents.create users.list users.create
-          resources.list resources.create connections.list connections.create
-          connections.state approvals.list approvals.decide)
+  @ops ~w(session.resolve summary.get agents.list agents.create agents.update agents.delete
+          users.list users.create users.update users.delete
+          resources.list resources.create resources.update resources.delete
+          connections.list connections.create connections.state connections.delete
+          approvals.list approvals.decide)
 
   # -- session ---------------------------------------------------------------
 
@@ -157,6 +159,82 @@ defmodule Mycelium.Manage do
 
       case Core.decide_approval(approval, user, decision_atom) do
         {:ok, _effect} -> {:ok, %{"ok" => true}}
+        {:error, changeset} -> {:error, refused(changeset)}
+      end
+    end
+  end
+
+  defp dispatch(user, "agents.update", params) do
+    with {:ok, agent} <- project_agent(user, params["id"]) do
+      case Core.rename_agent(agent, user, params["name"]) do
+        {:ok, agent} ->
+          {:ok, %{"agent" => %{"id" => agent.id, "name" => agent.name}, "outcome" => "updated"}}
+
+        {:error, changeset} ->
+          {:error, refused(changeset)}
+      end
+    end
+  end
+
+  defp dispatch(user, "agents.delete", params) do
+    with {:ok, agent} <- project_agent(user, params["id"]) do
+      case Core.delete_agent(agent, user) do
+        {:ok, _agent} -> {:ok, %{"ok" => true}}
+        {:error, changeset} -> {:error, refused(changeset)}
+      end
+    end
+  end
+
+  defp dispatch(user, "users.update", params) do
+    with {:ok, target} <- project_user(user, params["id"]) do
+      case Core.rename_user(target, user, params["forge_login"]) do
+        {:ok, updated} ->
+          {:ok, %{"user" => %{"id" => updated.id, "forge_login" => updated.forge_login},
+                  "outcome" => "updated"}}
+
+        {:error, changeset} ->
+          {:error, refused(changeset)}
+      end
+    end
+  end
+
+  defp dispatch(user, "users.delete", params) do
+    with {:ok, target} <- project_user(user, params["id"]) do
+      case Core.delete_user(target, user) do
+        {:ok, _user} -> {:ok, %{"ok" => true}}
+        {:error, changeset} -> {:error, refused(changeset)}
+      end
+    end
+  end
+
+  defp dispatch(user, "resources.update", params) do
+    with {:ok, resource} <- project_resource(user, params["id"]) do
+      attrs = %{"name" => params["name"], "kind" => params["kind"], "protocol" => params["protocol"]}
+
+      case Core.update_resource(resource, user, attrs) do
+        {:ok, updated} ->
+          {:ok, %{"resource" => %{"id" => updated.id, "name" => updated.name},
+                  "outcome" => "updated"}}
+
+        {:error, changeset} ->
+          {:error, refused(changeset)}
+      end
+    end
+  end
+
+  defp dispatch(user, "resources.delete", params) do
+    with {:ok, resource} <- project_resource(user, params["id"]) do
+      case Core.delete_resource(resource, user) do
+        {:ok, _resource} -> {:ok, %{"ok" => true}}
+        {:error, changeset} -> {:error, refused(changeset)}
+      end
+    end
+  end
+
+  defp dispatch(user, "connections.delete", params) do
+    with {:ok, connection} <- project_connection(user, params["id"]) do
+      case Core.delete_connection(connection, user) do
+        {:ok, _connection} -> {:ok, %{"ok" => true}}
         {:error, changeset} -> {:error, refused(changeset)}
       end
     end
@@ -309,6 +387,33 @@ defmodule Mycelium.Manage do
   end
 
   defp project_active_connection(_user, _id), do: {:error, err(:not_found, "unknown connection")}
+
+  defp project_user(user, id) when is_integer(id) do
+    case Repo.one(from(u in User, where: u.id == ^id and u.project_id == ^user.project_id)) do
+      %User{} = user -> {:ok, user}
+      nil -> {:error, err(:not_found, "unknown user")}
+    end
+  end
+
+  defp project_user(_user, _id), do: {:error, err(:not_found, "unknown user")}
+
+  defp project_resource(user, id) when is_integer(id) do
+    case Repo.one(from(r in Resource, where: r.id == ^id and r.project_id == ^user.project_id)) do
+      %Resource{} = resource -> {:ok, resource}
+      nil -> {:error, err(:not_found, "unknown resource")}
+    end
+  end
+
+  defp project_resource(_user, _id), do: {:error, err(:not_found, "unknown resource")}
+
+  defp project_connection(user, id) when is_integer(id) do
+    case Repo.one(from(c in Connection, where: c.id == ^id and c.project_id == ^user.project_id)) do
+      %Connection{} = connection -> {:ok, connection}
+      nil -> {:error, err(:not_found, "unknown connection")}
+    end
+  end
+
+  defp project_connection(_user, _id), do: {:error, err(:not_found, "unknown connection")}
 
   defp project_approval(user, id) when is_integer(id) do
     case Repo.one(from(p in Approval, where: p.id == ^id and p.project_id == ^user.project_id)) do

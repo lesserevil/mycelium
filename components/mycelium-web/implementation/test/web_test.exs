@@ -193,6 +193,45 @@ defmodule Mycelium.WebTest do
     assert %{state: :revoked} = Repo.reload!(connection)
   end
 
+  # -- update and delete flows -------------------------------------------------
+
+  test "an agent can be renamed and deleted from the UI", %{conn: conn} do
+    project = project!("agent-mgmt")
+    {user, key} = user!(project, "agent-mgr")
+    agent = agent!(project, user, "old-name")
+
+    conn = login_conn(conn, key)
+    {:ok, view, _html} = live(conn, "/agents")
+
+    view
+    |> form("form[phx-submit='update']", %{"id" => agent.id, "name" => "new-name"})
+    |> render_submit()
+
+    assert render(view) =~ "Agent renamed."
+
+    view
+    |> element("button[phx-click='delete'][phx-value-id='#{agent.id}']")
+    |> render_click()
+
+    assert render(view) =~ "Agent deleted."
+  end
+
+  test "a user deletion that core refuses is surfaced", %{conn: conn} do
+    project = project!("user-mgmt-ui")
+    {owner, key} = user!(project, "ui-owner")
+    agent!(project, owner, "holders-agent")
+
+    conn = login_conn(conn, key)
+    {:ok, view, _html} = live(conn, "/users")
+
+    view
+    |> element("button[phx-click='delete'][phx-value-id='#{owner.id}']")
+    |> render_click()
+
+    assert render(view) =~ "Refused:"
+    assert render(view) =~ "ui-owner"
+  end
+
   # -- project scope ---------------------------------------------------------
 
   test "reads are scoped to the user's project", %{conn: conn} do
@@ -232,9 +271,9 @@ defmodule Mycelium.WebTest do
     render(view) =~ "approved"
   end
 
-  # -- read-only registries --------------------------------------------------
+  # -- registries ------------------------------------------------------------
 
-  test "agents, users, and resources render read-only", %{conn: conn} do
+  test "agents, users, and resources render with their data and controls", %{conn: conn} do
     project = project!("readonly")
     {user, key} = user!(project, "reader")
     agent = agent!(project, user, "ro-agent")
@@ -259,7 +298,9 @@ defmodule Mycelium.WebTest do
     assert render(view) =~ "ro-db"
     assert render(view) =~ "policy_auto"
 
-    # No mutation controls anywhere.
-    refute render(view) =~ "phx-click"
+    # Update and delete controls are present on the registry pages.
+    {:ok, view, _} = live(conn, "/agents")
+    assert render(view) =~ "Rename"
+    assert render(view) =~ "Delete"
   end
 end

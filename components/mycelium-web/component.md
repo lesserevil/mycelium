@@ -174,9 +174,10 @@ user's identity), scoped to the logged-in user's project:
   SHALL show whether the connection auto-activated or queued a
   `connect_agents` approval for the destination owner.
 
-A refused create (API 422) SHALL surface the API's message without
-retrying. Deletes and attribute-editing are not offered in 0.1 — they
-require new core mutations (queue item CORE-001).
+A refused create or edit (API 422) SHALL surface the API's message without
+retrying. Deletes use the API's delete operations; core's protections
+(active connections, agent ownership, the last approved user) surface as
+refusals.
 
 #### Scenario: Creating an agent from the UI
 
@@ -210,16 +211,23 @@ SHALL remain listed with their state.
 - **THEN** `set_connection_state/3` records `revoked` and the row shows
   `revoked` on the next refresh
 
-### Requirement: Read-only registries are viewable
+### Requirement: Registries offer inline updates and deletes
 
-The agents, users, and resources pages SHALL list the user's project's rows
-with their owning user and sandbox state where applicable. These pages SHALL
-offer no mutation controls in 0.1.
+The agents, users, and resources pages SHALL offer, per row: an inline edit
+(rename for agents and users; name/kind/protocol for resources) and a
+Delete action — both through the management API's update/delete
+operations, with core's protections surfacing as refusals.
 
-#### Scenario: Registry pages are read-only
+#### Scenario: An agent rename flows through the API
 
-- **WHEN** the user opens the agents, users, or resources page
-- **THEN** every row is rendered read-only with no state-changing controls
+- **WHEN** the user saves an agent's inline rename
+- **THEN** the list shows the new name, and a non-owner's rename is
+  refused with the API's message
+
+#### Scenario: A delete refusal is surfaced
+
+- **WHEN** the user deletes a user who owns agents
+- **THEN** the UI shows core's refusal and the user remains listed
 
 ### Requirement: Views refresh without a manual reload
 
@@ -264,10 +272,10 @@ each page shows) are unchanged by this requirement.
 
 ## Non-goals for 0.1.0
 
-Deleting or attribute-editing projects, users, agents, resources, or
-credentials from the UI (needs new core mutations — queue item CORE-001);
-per-user approval of new users beyond the create flow's approver;
-PubSub push updates; multi-project switching in one session; TLS
-termination and any deployment concern (the host owns the listener);
-theming beyond the single NVIDIA-build stylesheet (no per-user or
-per-project themes).
+Deleting or attribute-editing projects or credentials from the UI
+(credential management is operator tooling; project deletion would need
+project-scoped cascade design); per-user approval of new users beyond the
+create flow's approver; PubSub push updates; multi-project switching in one
+session; TLS termination and any deployment concern (the host owns the
+listener); theming beyond the single NVIDIA-build stylesheet (no per-user
+or per-project themes).

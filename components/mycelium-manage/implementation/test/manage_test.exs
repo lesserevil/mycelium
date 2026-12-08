@@ -196,4 +196,96 @@ defmodule Mycelium.ManageTest do
 
     assert {:error, %{code: :invalid}} = Manage.call(key, "agents.create", "not a map")
   end
+# -- update/delete operations --------------------------------------------------
+
+test "agents.update/delete are owner-authorized and delete cascades" do
+  project = project!("upd-del")
+  owner = user!(project, "upd-owner") |> elem(0)
+  stranger = user!(project, "upd-stranger", approved_by: owner) |> elem(0)
+  {_owner_row, key_owner} = user!(project, "key-owner", approved_by: owner)
+  {_, key_stranger} = user!(project, "key-stranger", approved_by: owner)
+
+  # The keys belong to distinct users; use key_owner as the agent's owner.
+  owner_row = Repo.get_by!(Mycelium.Core.User, forge_login: "key-owner", project_id: project.id)
+  agent = agent!(project, owner_row, "owned")
+
+  assert {:error, %{code: :refused}} =
+           Manage.call(key_stranger, "agents.update", %{"id" => agent.id, "name" => "hijack"})
+
+  assert {:ok, %{"agent" => %{"name" => "renamed"}, "outcome" => "updated"}} =
+           Manage.call(key_owner, "agents.update", %{"id" => agent.id, "name" => "renamed"})
+
+  assert {:error, %{code: :refused}} =
+           Manage.call(key_stranger, "agents.delete", %{"id" => agent.id})
+
+  assert {:ok, %{"ok" => true}} = Manage.call(key_owner, "agents.delete", %{"id" => agent.id})
+  assert is_nil(Repo.get(Mycelium.Core.Agent, agent.id))
+  _ = stranger
+end
+
+test "users.update/delete enforce core's protections" do
+  project = project!("user-mgmt")
+  {owner, key_owner} = user!(project, "mgmt-owner")
+  {_second, key_second} = user!(project, "mgmt-second", approved_by: owner)
+
+  second = Repo.get_by!(Mycelium.Core.User, forge_login: "mgmt-second", project_id: project.id)
+
+  assert {:ok, %{"user" => %{"forge_login" => "renamed"}, "outcome" => "updated"}} =
+           Manage.call(key_owner, "users.update", %{"id" => second.id, "forge_login" => "renamed"})
+
+  # The owner's own self-delete is refused only when they are the last
+  # approved user; delete the second user first, then the rule bites.
+  assert {:ok, %{"ok" => true}} =
+           Manage.call(key_owner, "users.delete", %{"id" => second.id})
+
+  assert {:error, %{code: :refused}} =
+           Manage.call(key_owner, "users.delete", %{"id" => owner.id})
+
+  assert {:error, %{code: :not_found}} =
+           Manage.call(key_owner, "users.update", %{"id" => second.id, "forge_login" => "x"})
+  _ = owner
+  _ = key_second
+end
+
+test "resources.update/delete are project-scoped" do
+  project = project!("res-mgmt")
+  {user, key} = user!(project, "res-user")
+  agent = agent!(project, user, "res-agent")
+
+  {:ok, resource, :policy_auto} =
+    Core.request_resource(project, agent, %{
+      "name" => "db",
+      "kind" => "database",
+      "protocol" => "postgres",
+      "image" => "allowed-image"
+    })
+
+  assert {:ok, %{"resource" => %{"name" => "db-2"}, "outcome" => "updated"}} =
+           Manage.call(key, "resources.update", %{
+             "id" => resource.id,
+             "name" => "db-2",
+             "kind" => "database",
+             "protocol" => "postgres"
+           })
+
+  assert {:ok, %{"ok" => true}} = Manage.call(key, "resources.delete", %{"id" => resource.id})
+  assert is_nil(Repo.get(Mycelium.Core.Resource, resource.id))
+end
+
+test "connections.delete refuses active and works after close" do
+  project = project!("conn-del")
+  {user, key} = user!(project, "conn-user")
+  agent_a = agent!(project, user, "ca")
+  agent_b = agent!(project, user, "cb")
+
+  {:ok, connection, :auto} = Core.connect(agent_a, agent_b, "stdio")
+
+  assert {:error, %{code: :refused}} =
+           Manage.call(key, "connections.delete", %{"id" => connection.id})
+
+  assert {:ok, _} = Core.set_connection_state(connection, :closed)
+
+  assert {:ok, %{"ok" => true}} =
+           Manage.call(key, "connections.delete", %{"id" => connection.id})
+end
 end

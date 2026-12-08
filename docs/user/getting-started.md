@@ -107,6 +107,22 @@ FORGE_LOGIN=alice PROJECT=demo mix run --no-start ../../../scripts/admin-key.exs
 It prints the api_key to use on the login page (once; store it where you
 keep secrets). Each user sees only their own project's data.
 
+### Working in the admin UI
+
+Everything you do acts as the user your key resolves to: agents you create
+are owned by you, users you add are approved by you, and the approvals you
+can decide are the ones routed to you. The same key authorizes the same
+operations outside the browser (`Authorization: Bearer <key>` against
+`/mycelium/v1/manage/*`).
+
+| Primitive | What you can do in the UI |
+| --- | --- |
+| Agents | Add one (you become its owner) |
+| Users | Add one (you are the approving user) |
+| Resources | Add via a requesting agent — policy-allowed images are created immediately, anything else queues an approval |
+| Connections | Create (same-owner agent pairs activate immediately; cross-owner queues an approval for the destination's owner), revoke, close |
+| Approvals | Approve or deny the items queued for your project |
+
 ## Build the sandbox image
 
 Every allowlisted image must provide `tailcat`, `curl`, and `jq` on PATH, the

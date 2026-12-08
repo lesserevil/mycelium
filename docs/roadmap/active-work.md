@@ -104,7 +104,7 @@ release-visible outcome to `CHANGELOG.md`; Git preserves prior queue states.
   `components/legacy-project-wrapper/implementation`.
 - **Evidence:** Phase 1.2 lift-and-shift identity `sha256:fc7e979ece58779118be73abb064ba4c5195830002800e05b7e17f229154004d`.
 
-### [ ] CORE-001 — Domain-level delete and edit mutations
+### [x] CORE-001 — Domain-level delete and edit mutations
 
 - **Priority:** P1
 - **Owner:** mycelium-core
@@ -113,6 +113,6 @@ release-visible outcome to `CHANGELOG.md`; Git preserves prior queue states.
 - **Depends on:** none
 - **Completion prerequisites:** none
 - **Implementation:**
-  - [ ] Spec the new mutations in mycelium-core's component.md and interface; generate; wire the admin UI pages to them.
+  - [x] Spec the new mutations in mycelium-core's component.md and interface; generate; wire the admin UI pages to them.
 - **Evidence:**
   - [ ] Live check: deleting an agent with an active connection cascades per the specified rules; a non-owner cannot delete another user's agent.

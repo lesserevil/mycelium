@@ -51,7 +51,28 @@ follow the component specification's requirements; `Sandbox.subject_type` is
   resource and sandbox. Returns `{:ok, effect}`.
 - `set_connection_state/3` — moves an active connection to `revoked` or
   `closed`; returns `{:ok, connection}`.
-- `record_sandbox_state/3` — caches gateway state (`gateway_state`,
+
+### Management mutations (`Mycelium.Core`)
+
+Trust-ruled update/delete operations; every one takes the acting user and
+refuses outside its rule:
+
+- `rename_agent/3` — `(agent, actor, name)`; owner-only.
+- `delete_agent/2` — `(agent, actor)`; owner-only; refuses active
+  connections; cascades the sandbox row, non-active connections, and
+  pending approvals referencing them in one transaction.
+- `update_resource/3` — `(resource, actor, attrs)` for `name`/`kind`/
+  `protocol`; project-scoped.
+- `delete_resource/2` — `(resource, actor)`; project-scoped; refuses
+  active connections; cascades like `delete_agent/2`.
+- `rename_user/3` — `(target, actor, forge_login)`; project-scoped.
+- `delete_user/2` — `(target, actor)`; project-scoped; refuses targets who
+  own agents, who are the decision target of a pending cross-user
+  connection approval, or who are the project's last approved user;
+  credentials cascade.
+- `delete_connection/2` — `(connection, actor)`; project-scoped; refuses
+  active connections; deletes a pending `connect_agents` approval
+  referencing the connection.- `record_sandbox_state/3` — caches gateway state (`gateway_state`,
   observed at `state_cached_at`) on a sandbox row; `{:ok, sandbox}`.
 - `bind_sandbox_gateway/3` — records the gateway sandbox name on a sandbox
   row (`gateway_sandbox_name`, `image`); passing `nil` as the name clears the

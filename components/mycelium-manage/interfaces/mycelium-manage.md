@@ -46,19 +46,25 @@ unknown operation.
 | `summary.get` | — | `{"counts": {"users", "users_approved", "agents", "resources", "connections_active", "approvals_pending"}}` |
 | `agents.list` | — | `{"agents": [{"id", "name", "is_main", "owner", "gateway_sandbox_name", "gateway_state"}]}` |
 | `agents.create` | `name` | `{"agent": {"id", "name"}, "outcome": "created"}`; actor becomes the owner |
+| `agents.update` | `id`, `name` | `{"agent": {"id", "name"}, "outcome": "updated"}` — owner-only |
+| `agents.delete` | `id` | `{"ok": true}` — owner-only; refuses active connections; cascades sandbox row, non-active connections, and pending approvals referencing them |
 | `users.list` | — | `{"users": [{"id", "forge_login", "approved", "inserted_at"}]}` |
 | `users.create` | `forge_login` | `{"user": {"id", "forge_login"}, "outcome": "created"}`; actor is the approving user |
+| `users.update` | `id`, `forge_login` | `{"user": {"id", "forge_login"}, "outcome": "updated"}` |
+| `users.delete` | `id` | `{"ok": true}` — refuses targets who own agents, who are a pending cross-user decision target, or who are the project's last approved user; credentials cascade |
 | `resources.list` | — | `{"resources": [{"id", "name", "kind", "protocol", "created_via", "gateway_sandbox_name"}]}` |
 | `resources.create` | `name`, `kind`, `protocol`, `image`, `agent_id` | policy-allowed: `{"resource": {"id", "name"}, "outcome": "policy_auto"}`; outside policy: `{"approval_id", "outcome": "queued"}` |
+| `resources.update` | `id`, `name`, `kind`, `protocol` | `{"resource": {"id", "name"}, "outcome": "updated"}` |
+| `resources.delete` | `id` | `{"ok": true}` — refuses active connections; cascades like agents.delete |
 | `connections.list` | — | `{"connections": [{"id", "source", "destination_type", "destination_id", "protocol", "state", "tailcat"}]}` |
 | `connections.create` | `source_id`, `destination` (`{"type": "agent"\|"resource", "id"}`), `protocol` | auto: `{"connection": {"id", "state"}, "outcome": "auto"}`; cross-owner: `{"approval_id", "outcome": "queued"}` |
 | `connections.state` | `id`, `state` (`"revoked"` \| `"closed"`) | `{"connection": {"id", "state"}}` — active connections only |
+| `connections.delete` | `id` | `{"ok": true}` — refuses active connections; deletes a pending approval referencing the connection |
 | `approvals.list` | — | `{"approvals": [{"id", "kind", "payload", "status", "summary", "decided_by", "decided_at", "inserted_at"}]}` — pending first |
 | `approvals.decide` | `id`, `decision` (`"approve"` \| `"deny"`) | `{"ok": true}` — core enforces the destination-owner rule for `connect_agents` |
 
 ## Non-goals for 0.1.0
 
 Transport concerns (HTTP, JSON encoding, sessions, cookies — adapters own
-those); deletes or attribute-edits (queue item CORE-001); project
-management; credential management beyond reading api_keys for
-authentication; anything touching the OpenShell gateway or tailcat.
+those); project management; credential management beyond reading api_keys
+for authentication; anything touching the OpenShell gateway or tailcat.

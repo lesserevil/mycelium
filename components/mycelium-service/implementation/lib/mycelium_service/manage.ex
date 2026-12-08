@@ -79,6 +79,16 @@ defmodule Mycelium.Service.Manage do
       created: "agent")
   end
 
+  post "/agents/:id/update" do
+    params = Map.put(conn.body_params, "id", conn.path_params["id"])
+    respond(Mycelium.Manage.call(conn.assigns.api_key, "agents.update", params), conn)
+  end
+
+  post "/agents/:id/delete" do
+    respond(Mycelium.Manage.call(conn.assigns.api_key, "agents.delete", %{"id" => conn.path_params["id"]}),
+      conn)
+  end
+
   get "/users" do
     respond(Mycelium.Manage.call(conn.assigns.api_key, "users.list", %{}), conn)
   end
@@ -88,6 +98,16 @@ defmodule Mycelium.Service.Manage do
       created: "user")
   end
 
+  post "/users/:id/update" do
+    params = Map.put(conn.body_params, "id", conn.path_params["id"])
+    respond(Mycelium.Manage.call(conn.assigns.api_key, "users.update", params), conn)
+  end
+
+  post "/users/:id/delete" do
+    respond(Mycelium.Manage.call(conn.assigns.api_key, "users.delete", %{"id" => conn.path_params["id"]}),
+      conn)
+  end
+
   get "/resources" do
     respond(Mycelium.Manage.call(conn.assigns.api_key, "resources.list", %{}), conn)
   end
@@ -95,6 +115,16 @@ defmodule Mycelium.Service.Manage do
   post "/resources" do
     respond(Mycelium.Manage.call(conn.assigns.api_key, "resources.create", conn.body_params), conn,
       created: "resource")
+  end
+
+  post "/resources/:id/update" do
+    params = Map.put(conn.body_params, "id", conn.path_params["id"])
+    respond(Mycelium.Manage.call(conn.assigns.api_key, "resources.update", params), conn)
+  end
+
+  post "/resources/:id/delete" do
+    respond(Mycelium.Manage.call(conn.assigns.api_key, "resources.delete", %{"id" => conn.path_params["id"]}),
+      conn)
   end
 
   get "/connections" do
@@ -109,6 +139,11 @@ defmodule Mycelium.Service.Manage do
   post "/connections/:id/state" do
     params = Map.put(conn.body_params, "id", conn.path_params["id"])
     respond(Mycelium.Manage.call(conn.assigns.api_key, "connections.state", params), conn)
+  end
+
+  post "/connections/:id/delete" do
+    respond(Mycelium.Manage.call(conn.assigns.api_key, "connections.delete", %{"id" => conn.path_params["id"]}),
+      conn)
   end
 
   get "/approvals" do

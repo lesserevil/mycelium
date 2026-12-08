@@ -39,6 +39,35 @@ defmodule Mycelium.Web.Live.ResourcesLive do
     end
   end
 
+  def handle_event("update", params, socket) do
+    attrs = %{
+      "id" => params["id"] && String.to_integer(params["id"]),
+      "name" => params["name"],
+      "kind" => params["kind"],
+      "protocol" => params["protocol"]
+    }
+
+    case Api.call(socket.assigns.current_user, "resources.update", attrs) do
+      {:ok, _body} ->
+        {:noreply, socket |> put_flash(:info, "Resource updated.") |> load()}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, "Refused: #{message}.")}
+    end
+  end
+
+  def handle_event("delete", %{"id" => id}, socket) do
+    case Api.call(socket.assigns.current_user, "resources.delete", %{
+           "id" => String.to_integer(id)
+         }) do
+      {:ok, _body} ->
+        {:noreply, socket |> put_flash(:info, "Resource deleted.") |> load()}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, "Refused: #{message}.")}
+    end
+  end
+
   def handle_info(:refresh, socket) do
     schedule_refresh(socket)
     {:noreply, load(socket)}
@@ -86,7 +115,7 @@ defmodule Mycelium.Web.Live.ResourcesLive do
         <button type="submit">Add resource</button>
       </form>
       <table>
-        <tr><th>Name</th><th>Kind</th><th>Protocol</th><th>Created via</th><th>Gateway sandbox</th></tr>
+        <tr><th>Name</th><th>Kind</th><th>Protocol</th><th>Created via</th><th>Gateway sandbox</th><th></th></tr>
         <%= for resource <- @resources do %>
           <tr>
             <td>{resource["name"]}</td>
@@ -94,6 +123,17 @@ defmodule Mycelium.Web.Live.ResourcesLive do
             <td>{resource["protocol"]}</td>
             <td>{resource["created_via"]}</td>
             <td>{resource["gateway_sandbox_name"]}</td>
+            <td>
+              <form class="inline" phx-submit="update">
+                <input type="hidden" name="id" value={resource["id"]} />
+                <input type="text" name="name" value={resource["name"]} required />
+                <input type="text" name="kind" value={resource["kind"]} />
+                <input type="text" name="protocol" value={resource["protocol"]} />
+                <button class="ghost" type="submit">Save</button>
+              </form>
+              <button class="danger" phx-click="delete" phx-value-id={resource["id"]}
+                data-confirm="Delete this resource?">Delete</button>
+            </td>
           </tr>
         <% end %>
       </table>

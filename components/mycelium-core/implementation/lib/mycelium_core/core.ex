@@ -463,6 +463,13 @@ defmodule Mycelium.Core do
   defp resolve_user(id) when is_integer(id), do: fetch(Repo.get(User, id), :user)
   defp resolve_user(_), do: error_changeset(%User{}, :user, "is unknown")
 
+  defp resolve_resource(%Resource{} = resource), do: {:ok, resource}
+
+  defp resolve_resource(id) when is_integer(id),
+    do: fetch(Repo.get(Resource, id), :resource)
+
+  defp resolve_resource(_), do: error_changeset(%Resource{}, :resource, "is unknown")
+
   defp resolve_agent(%Agent{} = agent), do: {:ok, agent}
   defp resolve_agent(id) when is_integer(id), do: fetch(Repo.get(Agent, id), :agent)
   defp resolve_agent(_), do: error_changeset(%Agent{}, :agent, "is unknown")
@@ -476,7 +483,9 @@ defmodule Mycelium.Core do
 
   defp resolve_approval(_), do: error_changeset(%Approval{}, :approval, "is unknown")
 
-  defp resolve_connection(%Connection{} = connection), do: {:ok, connection}
+  # Decisions and transitions must read current DB state; a struct carried
+  # in memory may claim a stale state.
+  defp resolve_connection(%Connection{id: id}), do: resolve_connection(id)
 
   defp resolve_connection(id) when is_integer(id),
     do: fetch(Repo.get(Connection, id), :connection)
@@ -527,4 +536,280 @@ defmodule Mycelium.Core do
       pair -> pair
     end)
   end
+
+  # -- Management mutations (update/delete, trust-ruled) -----------------------
+
+@doc """
+Renames an agent. Only the agent's owner may rename it; the new name must
+stay unique within the project (the unique index enforces it).
+"""
+@spec rename_agent(ref(), User.t() | integer(), String.t()) ::
+        {:ok, Agent.t()} | {:error, Ecto.Changeset.t()}
+def rename_agent(agent, actor, name) when is_binary(name) do
+  with {:ok, agent} <- resolve_agent(agent),
+       {:ok, actor} <- resolve_user(actor),
+       :ok <- owned_by?(agent, actor) do
+    agent
+    |> change()
+    |> cast(%{"name" => name}, [:name])
+    |> validate_required([:name])
+    |> foreign_key_constraint(:project_id)
+    |> Repo.update()
+  end
+end
+
+def rename_agent(_agent, _actor, _name),
+  do: error_changeset(%Agent{}, :name, "must be a string")
+
+@doc """
+Deletes an agent. Only the agent's owner may delete it. Refused while any
+ACTIVE connection references the agent (as source or destination) — revoke
+or close those first. Otherwise cascades: the agent's sandbox row, its
+requested (non-active) connections, and the pending approvals that reference
+those connections.
+"""
+@spec delete_agent(ref(), User.t() | integer()) ::
+        {:ok, Agent.t()} | {:error, Ecto.Changeset.t()}
+def delete_agent(agent, actor) do
+  with {:ok, agent} <- resolve_agent(agent),
+       {:ok, actor} <- resolve_user(actor),
+       :ok <- owned_by?(agent, actor),
+       :ok <- no_active_references(agent) do
+    Repo.transaction(fn ->
+      connection_ids =
+        Repo.delete_all(
+          from(c in Connection,
+            where: c.project_id == ^agent.project_id and c.state != :active and
+                     (c.source_agent_id == ^agent.id or
+                        (c.destination_type == :agent and c.destination_id == ^agent.id)),
+            select: c.id
+          )
+        )
+        |> elem(1)
+
+      delete_pending_connect_approvals(agent.project_id, connection_ids)
+      Repo.delete_all(from(s in Sandbox, where: s.subject_type == :agent and s.subject_id == ^agent.id))
+      Repo.delete!(agent)
+    end)
+    |> case do
+      {:ok, _} -> {:ok, agent}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+end
+
+@doc """
+Updates a resource's descriptive fields (name, kind, protocol). Any approved
+user of the resource's project may update it.
+"""
+@spec update_resource(ref(), User.t() | integer(), map()) ::
+        {:ok, Resource.t()} | {:error, Ecto.Changeset.t()}
+def update_resource(resource, actor, attrs) when is_map(attrs) do
+  with {:ok, resource} <- resolve_resource(resource),
+       {:ok, actor} <- resolve_user(actor),
+       :ok <- in_project?(resource, actor) do
+    resource
+    |> change()
+    |> cast(attrs, [:name, :kind, :protocol])
+    |> foreign_key_constraint(:project_id)
+    |> Repo.update()
+  end
+end
+
+def update_resource(_resource, _actor, _attrs),
+  do: error_changeset(%Resource{}, :resource, "attrs must be a map")
+
+@doc """
+Deletes a resource. Any approved user of the resource's project may delete
+it. Refused while any ACTIVE connection references the resource; otherwise
+cascades the resource's sandbox row, its requested connections, and the
+pending approvals referencing those connections.
+"""
+@spec delete_resource(ref(), User.t() | integer()) ::
+        {:ok, Resource.t()} | {:error, Ecto.Changeset.t()}
+def delete_resource(resource, actor) do
+  with {:ok, resource} <- resolve_resource(resource),
+       {:ok, actor} <- resolve_user(actor),
+       :ok <- in_project?(resource, actor),
+       :ok <- no_active_references(resource) do
+    Repo.transaction(fn ->
+      connection_ids =
+        Repo.delete_all(
+          from(c in Connection,
+            where: c.project_id == ^resource.project_id and c.state != :active and
+                     (c.destination_type == :resource and c.destination_id == ^resource.id),
+            select: c.id
+          )
+        )
+        |> elem(1)
+
+      delete_pending_connect_approvals(resource.project_id, connection_ids)
+      Repo.delete_all(from(s in Sandbox, where: s.subject_type == :resource and s.subject_id == ^resource.id))
+      Repo.delete!(resource)
+    end)
+    |> case do
+      {:ok, _} -> {:ok, resource}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+end
+
+@doc """
+Renames a user's forge login. Any approved user of the target's project may
+rename it; uniqueness within the project is enforced by the changeset.
+"""
+@spec rename_user(User.t() | integer(), User.t() | integer(), String.t()) ::
+        {:ok, User.t()} | {:error, Ecto.Changeset.t()}
+def rename_user(target, actor, forge_login) when is_binary(forge_login) do
+  with {:ok, target} <- resolve_user(target),
+       {:ok, actor} <- resolve_user(actor),
+       :ok <- in_project?(target, actor) do
+    target
+    |> change()
+    |> cast(%{"forge_login" => forge_login}, [:forge_login])
+    |> validate_required([:forge_login])
+    |> foreign_key_constraint(:project_id)
+    |> Repo.update()
+  end
+end
+
+def rename_user(_target, _actor, _forge_login),
+  do: error_changeset(%User{}, :forge_login, "must be a string")
+
+@doc """
+Deletes a user. Any approved user of the target's project may delete it,
+except: the target owns agents (their trust roots would orphan), the target
+is the decision target of a pending cross-user connection approval, or the
+target is the project's last approved user (the project would become
+unmanageable). Credentials cascade at the database level.
+"""
+@spec delete_user(User.t() | integer(), User.t() | integer()) ::
+        {:ok, User.t()} | {:error, Ecto.Changeset.t()}
+def delete_user(target, actor) do
+  with {:ok, target} <- resolve_user(target),
+       {:ok, actor} <- resolve_user(actor),
+       :ok <- in_project?(target, actor),
+       :ok <- no_owned_agents?(target),
+       :ok <- no_pending_target?(target),
+       :ok <- not_last_approved?(target) do
+    Repo.delete(target)
+    |> case do
+      {:ok, deleted} -> {:ok, deleted}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+end
+
+@doc """
+Deletes a connection row. Any approved user of the connection's project may
+delete it, but only once it is not active (revoke or close first). A pending
+`connect_agents` approval referencing the connection is deleted with it.
+"""
+@spec delete_connection(Connection.t() | integer(), User.t() | integer()) ::
+        {:ok, Connection.t()} | {:error, Ecto.Changeset.t()}
+def delete_connection(connection, actor) do
+  with {:ok, connection} <- resolve_connection(connection),
+       {:ok, actor} <- resolve_user(actor),
+       :ok <- in_project?(connection, actor),
+       :ok <- not_active?(connection) do
+    delete_pending_connect_approvals(connection.project_id, [connection.id])
+    Repo.delete(connection)
+    |> case do
+      {:ok, deleted} -> {:ok, deleted}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+end
+
+# -- management trust rules ---------------------------------------------------
+
+defp owned_by?(%Agent{owner_user_id: owner_id}, %User{id: actor_id}) when owner_id == actor_id,
+  do: :ok
+
+defp owned_by?(_agent, _actor),
+  do: error_changeset(%Agent{}, :agent, "must be deleted or renamed by its owner")
+
+defp in_project?(%{project_id: project_id}, %User{project_id: project_id}) when project_id == project_id,
+  do: :ok
+
+defp in_project?(record, _actor),
+  do: error_changeset(record, :record, "must belong to the actor's project")
+
+defp no_active_references(subject) do
+  active =
+    Repo.one(
+      from(c in Connection,
+        where: c.project_id == ^subject.project_id and c.state == :active and
+                 (c.source_agent_id == ^(subject.id) or
+                    (c.destination_type == ^subject_kind(subject) and
+                       c.destination_id == ^subject.id)),
+        select: count(c.id)
+      )
+    )
+
+  if active == 0 do
+    :ok
+  else
+    error_changeset(subject, :subject,
+      "has active connections; revoke or close them first")
+  end
+end
+
+defp no_owned_agents?(%User{id: user_id}) do
+  if Repo.aggregate(from(a in Agent, where: a.owner_user_id == ^user_id), :count) == 0 do
+    :ok
+  else
+    error_changeset(%User{}, :user, "owns agents; delete or reassign them first")
+  end
+end
+
+defp no_pending_target?(%User{id: user_id, project_id: project_id}) do
+  pending =
+    Repo.all(
+      from(p in Approval,
+        where: p.project_id == ^project_id and p.kind == :connect_agents and p.status == :pending
+      )
+    )
+
+  if Enum.any?(pending, fn p -> p.payload["target_user_id"] == user_id end) do
+    error_changeset(%User{}, :user, "is the decision target of a pending connection approval")
+  else
+    :ok
+  end
+end
+
+defp not_last_approved?(%User{approved: true, project_id: project_id}) do
+  approved =
+    Repo.aggregate(from(u in User, where: u.project_id == ^project_id and u.approved), :count)
+
+  if approved > 1 do
+    :ok
+  else
+    error_changeset(%User{}, :user, "is the project's last approved user")
+  end
+end
+
+defp not_last_approved?(_target), do: :ok
+
+defp not_active?(%Connection{state: :active}),
+  do: error_changeset(%Connection{}, :connection, "is active; revoke or close it first")
+
+defp not_active?(_connection), do: :ok
+
+defp delete_pending_connect_approvals(project_id, connection_ids) when is_list(connection_ids) do
+  if connection_ids == [] do
+    0
+  else
+    Repo.delete_all(
+      from(p in Approval,
+        where: p.project_id == ^project_id and p.kind == :connect_agents and p.status == :pending and
+                 p.payload["connection_id"] in ^connection_ids
+      )
+    )
+    |> elem(0)
+  end
+end
+
+defp subject_kind(%Agent{}), do: :agent
+defp subject_kind(%Resource{}), do: :resource
 end

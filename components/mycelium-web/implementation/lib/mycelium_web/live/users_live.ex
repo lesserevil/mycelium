@@ -23,6 +23,28 @@ defmodule Mycelium.Web.Live.UsersLive do
     end
   end
 
+  def handle_event("update", %{"id" => id, "forge_login" => login}, socket) do
+    attrs = %{"id" => String.to_integer(id), "forge_login" => login}
+
+    case Api.call(socket.assigns.current_user, "users.update", attrs) do
+      {:ok, _body} ->
+        {:noreply, socket |> put_flash(:info, "User renamed.") |> load()}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, "Refused: #{message}.")}
+    end
+  end
+
+  def handle_event("delete", %{"id" => id}, socket) do
+    case Api.call(socket.assigns.current_user, "users.delete", %{"id" => String.to_integer(id)}) do
+      {:ok, _body} ->
+        {:noreply, socket |> put_flash(:info, "User deleted.") |> load()}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, "Refused: #{message}.")}
+    end
+  end
+
   def handle_info(:refresh, socket) do
     schedule_refresh(socket)
     {:noreply, load(socket)}
@@ -46,12 +68,21 @@ defmodule Mycelium.Web.Live.UsersLive do
         <button type="submit">Add user</button>
       </form>
       <table>
-        <tr><th>Forge login</th><th>Approved</th><th>Joined</th></tr>
+        <tr><th>Forge login</th><th>Approved</th><th>Joined</th><th></th></tr>
         <%= for user <- @users do %>
           <tr>
             <td>{user["forge_login"]}</td>
             <td>{user["approved"]}</td>
             <td>{user["inserted_at"]}</td>
+            <td>
+              <form class="inline" phx-submit="update">
+                <input type="hidden" name="id" value={user["id"]} />
+                <input type="text" name="forge_login" value={user["forge_login"]} required />
+                <button class="ghost" type="submit">Rename</button>
+              </form>
+              <button class="danger" phx-click="delete" phx-value-id={user["id"]}
+                data-confirm="Delete this user?">Delete</button>
+            </td>
           </tr>
         <% end %>
       </table>

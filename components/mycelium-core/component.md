@@ -214,3 +214,71 @@ an empty map.
   empty map
 - **THEN** the connection row reflects each write and both calls return
   `{:ok, connection}`
+
+## Management mutations (update/delete)
+
+The admin surface needs lifecycle completion for the primitives. These
+mutations are trust-ruled in the context, like every other mutation:
+
+### Requirement: Agent edits belong to the agent's owner
+
+`rename_agent/3` and `delete_agent/2` SHALL act only when the actor is the
+agent's owner. `delete_agent/2` SHALL refuse while any ACTIVE connection
+references the agent (as source or destination); once clear, it SHALL
+cascade in one transaction: the agent's sandbox row, its non-active
+connections, and the pending `connect_agents` approvals referencing those
+connections. Gateway sandbox lifecycle is not the domain's concern — the
+gateway sandbox outlives the domain row and remains for orchestration to
+clean up.
+
+#### Scenario: A non-owner cannot rename or delete
+
+- **WHEN** an approved user who does not own the agent calls either
+  mutation
+- **THEN** the call is refused with no state change
+
+#### Scenario: Delete refuses actives, then cascades
+
+- **WHEN** `delete_agent/2` runs for an agent with one revoked connection
+  and no active ones
+- **THEN** the agent, its sandbox row, the revoked connection, and any
+  pending approvals on that connection are gone in one transaction
+
+### Requirement: Resource edits are project-scoped; deletes refuse actives
+
+`update_resource/3` (name, kind, protocol) and `delete_resource/2` SHALL be
+open to any approved user of the resource's project. `delete_resource/2`
+SHALL refuse while an ACTIVE connection references the resource and
+otherwise cascade like `delete_agent/2`.
+
+#### Scenario: A foreign project's resource is untouchable
+
+- **WHEN** an approved user of another project updates or deletes the
+  resource
+- **THEN** the call is refused with no state change
+
+### Requirement: User deletion protects the project's manageability
+
+`rename_user/3` (forge login) SHALL be open to approved users of the
+target's project. `delete_user/2` SHALL refuse when: the target owns agents
+(their trust roots would orphan), the target is the decision target of a
+pending cross-user connection approval, or the target is the project's last
+approved user. Credentials cascade at the database level.
+
+#### Scenario: An agent-owning user cannot be deleted
+
+- **WHEN** `delete_user/2` targets a user who owns agents
+- **THEN** the call is refused and the user's agents are untouched
+
+### Requirement: Connection rows are deletable once inactive
+
+`delete_connection/2` SHALL be open to approved users of the connection's
+project but SHALL refuse active connections (revoke or close first); a
+pending `connect_agents` approval referencing the connection SHALL be
+deleted with it. Revoked and closed rows are history — deleting them is an
+explicit cleanup choice, not part of the state machine.
+
+#### Scenario: An active connection cannot be deleted
+
+- **WHEN** `delete_connection/2` targets an active connection
+- **THEN** the call is refused with no state change

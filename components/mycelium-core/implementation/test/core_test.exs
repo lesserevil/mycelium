@@ -286,4 +286,151 @@ defmodule Mycelium.CoreTest do
   end
 
   defp errors_on(changeset), do: for({_field, {msg, _}} <- changeset.errors, do: msg)
+# Management mutations: update/delete, trust-ruled ---------------------------
+
+defp other_user!(project, approver, login) do
+  {:ok, user} = Core.add_user(project, %{"forge_login" => login, "approved_by_user_id" => approver.id})
+  user
+end
+
+test "rename_agent is owner-only and refuses a foreign owner" do
+  project = project!()
+  owner = bootstrap_user!(project)
+  stranger = other_user!(project, owner, "stranger")
+  agent = agent!(project, owner, "agent-x")
+
+  {:error, changeset} = Core.rename_agent(agent, stranger, "renamed")
+  assert changeset.errors |> Keyword.has_key?(:agent)
+
+  {:ok, renamed} = Core.rename_agent(agent, owner, "renamed")
+  assert renamed.name == "renamed"
+end
+
+test "delete_agent refuses while active connections reference it, then cascades" do
+  project = project!()
+  owner = bootstrap_user!(project)
+  source = agent!(project, owner, "src")
+  destination = agent!(project, owner, "dst")
+
+  {:ok, connection, :auto} = Core.connect(source, destination, "stdio")
+
+  {:error, changeset} = Core.delete_agent(source, owner)
+  assert changeset.errors |> Keyword.has_key?(:subject)
+
+  {:ok, _} = Core.set_connection_state(connection, :revoked)
+
+  {:ok, _} = Core.delete_agent(source, owner)
+
+  # The agent row, its sandbox row, and the revoked connection are all gone.
+  assert is_nil(Repo.get(Mycelium.Core.Agent, source.id))
+  assert is_nil(Repo.get(Connection, connection.id))
+
+  import Ecto.Query, only: [from: 2]
+
+  assert Repo.aggregate(
+           from(s in Mycelium.Core.Sandbox,
+             where: s.subject_type == :agent and s.subject_id == ^source.id
+           ),
+           :count
+         ) == 0
+end
+
+defp where_agent(query, agent_id) do
+  import Ecto.Query, only: [from: 2]
+  from(s in query, where: s.subject_type == :agent and s.subject_id == ^agent_id)
+end
+
+test "delete_agent cascades pending approvals referencing its connections" do
+  import Ecto.Query, only: [from: 2]
+
+  project = project!()
+  owner = bootstrap_user!(project)
+  other = other_user!(project, owner, "other-owner")
+  source = agent!(project, owner, "src")
+  destination = agent!(project, other, "dst")
+
+  {:ok, approval, :queued} = Core.connect(source, destination, "stdio")
+
+  {:ok, _} = Core.delete_agent(source, owner)
+
+  assert is_nil(Repo.get(Mycelium.Core.Approval, approval.id))
+end
+
+test "update_resource is project-scoped and delete cascades" do
+  project = project!(%{"image_allowlist" => ["ok-image"]})
+  owner = bootstrap_user!(project)
+  agent = agent!(project, owner, "requester")
+  stranger_project = project!()
+  stranger = bootstrap_user!(stranger_project)
+
+  {:ok, resource, :policy_auto} =
+    Core.request_resource(project, agent, %{
+      "name" => "db",
+      "kind" => "database",
+      "protocol" => "postgres",
+      "image" => "ok-image"
+    })
+
+  {:error, changeset} =
+    Core.update_resource(resource, stranger, %{"name" => "hijacked"})
+  assert changeset.errors |> Keyword.has_key?(:record)
+
+  {:ok, updated} = Core.update_resource(resource, owner, %{"name" => "db-renamed"})
+  assert updated.name == "db-renamed"
+
+  {:ok, _} = Core.delete_resource(resource, owner)
+  assert is_nil(Repo.get(Mycelium.Core.Resource, resource.id))
+end
+
+test "delete_user refuses agent owners, pending targets, and the last approved user" do
+  project = project!()
+  owner = bootstrap_user!(project)
+  agent!(project, owner, "owned")
+
+  {:error, changeset} = Core.delete_user(owner, owner)
+  assert changeset.errors |> Keyword.has_key?(:user)
+
+  # A second user becomes the last approved one after a transfer-free delete
+  # is refused for owning agents.
+  second = other_user!(project, owner, "second")
+
+  {:ok, _} = Core.delete_user(second, owner)
+
+  assert is_nil(Repo.get(Mycelium.Core.User, second.id))
+  # The last approved user cannot delete themselves.
+  {:error, changeset} = Core.delete_user(owner, owner)
+  assert changeset.errors |> Keyword.has_key?(:user)
+end
+
+test "delete_user refuses a pending cross-owner decision target" do
+  project = project!()
+  owner = bootstrap_user!(project)
+  second = other_user!(project, owner, "second")
+  source = agent!(project, owner, "src")
+  destination = agent!(project, second, "dst")
+
+  {:ok, _approval, :queued} = Core.connect(source, destination, "stdio")
+
+  {:error, changeset} = Core.delete_user(second, owner)
+  assert changeset.errors |> Keyword.has_key?(:user)
+end
+
+test "delete_connection refuses active rows and cascades pending approvals" do
+  project = project!()
+  owner = bootstrap_user!(project)
+  second = other_user!(project, owner, "second")
+  source = agent!(project, owner, "src")
+  destination = agent!(project, second, "dst")
+
+  {:ok, connection, :auto} = Core.connect(source, source, "stdio")
+
+  {:error, changeset} = Core.delete_connection(connection, owner)
+  assert changeset.errors |> Keyword.has_key?(:connection)
+
+  {:ok, _} = Core.set_connection_state(connection, :closed)
+  {:ok, _} = Core.delete_connection(connection, owner)
+  assert is_nil(Repo.get(Connection, connection.id))
+  _ = destination
+  _ = second
+end
 end

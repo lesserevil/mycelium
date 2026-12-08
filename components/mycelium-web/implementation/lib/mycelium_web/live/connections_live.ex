@@ -47,6 +47,18 @@ defmodule Mycelium.Web.Live.ConnectionsLive do
     end
   end
 
+  def handle_event("delete", %{"id" => id}, socket) do
+    case Api.call(socket.assigns.current_user, "connections.delete", %{
+           "id" => String.to_integer(id)
+         }) do
+      {:ok, _body} ->
+        {:noreply, socket |> put_flash(:info, "Connection deleted.") |> load()}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, "Refused: #{message}.")}
+    end
+  end
+
   def handle_info(:refresh, socket) do
     schedule_refresh(socket)
     {:noreply, load(socket)}
@@ -118,7 +130,7 @@ defmodule Mycelium.Web.Live.ConnectionsLive do
         <button type="submit">Connect</button>
       </form>
       <table>
-        <tr><th>From</th><th>To</th><th>Protocol</th><th>State</th><th>Custody</th><th></th></tr>
+        <tr><th>From</th><th>To</th><th>Protocol</th><th>State</th><th>Custody</th><th></th><th></th></tr>
         <%= for connection <- @connections do %>
           <tr>
             <td>{connection["source"]}</td>
@@ -131,6 +143,10 @@ defmodule Mycelium.Web.Live.ConnectionsLive do
                 phx-value-id={connection["id"]} phx-value-state="revoked">Revoke</button>
               <button class="ghost" phx-click="transition"
                 phx-value-id={connection["id"]} phx-value-state="closed">Close</button>
+            </td>
+            <td :if={connection["state"] != "active"}>
+              <button class="danger" phx-click="delete" phx-value-id={connection["id"]}
+                data-confirm="Delete this connection row?">Delete</button>
             </td>
           </tr>
         <% end %>

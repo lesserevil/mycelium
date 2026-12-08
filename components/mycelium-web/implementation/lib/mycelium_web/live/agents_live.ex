@@ -23,6 +23,28 @@ defmodule Mycelium.Web.Live.AgentsLive do
     end
   end
 
+  def handle_event("update", %{"id" => id, "name" => name}, socket) do
+    attrs = %{"id" => String.to_integer(id), "name" => name}
+
+    case Api.call(socket.assigns.current_user, "agents.update", attrs) do
+      {:ok, _body} ->
+        {:noreply, socket |> put_flash(:info, "Agent renamed.") |> load()}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, "Refused: #{message}.")}
+    end
+  end
+
+  def handle_event("delete", %{"id" => id}, socket) do
+    case Api.call(socket.assigns.current_user, "agents.delete", %{"id" => String.to_integer(id)}) do
+      {:ok, _body} ->
+        {:noreply, socket |> put_flash(:info, "Agent deleted.") |> load()}
+
+      {:error, message} ->
+        {:noreply, put_flash(socket, :error, "Refused: #{message}.")}
+    end
+  end
+
   def handle_info(:refresh, socket) do
     schedule_refresh(socket)
     {:noreply, load(socket)}
@@ -46,7 +68,7 @@ defmodule Mycelium.Web.Live.AgentsLive do
         <button type="submit">Add agent</button>
       </form>
       <table>
-        <tr><th>Name</th><th>Owner</th><th>Main</th><th>Gateway sandbox</th><th>Cached state</th></tr>
+        <tr><th>Name</th><th>Owner</th><th>Main</th><th>Gateway sandbox</th><th>Cached state</th><th></th></tr>
         <%= for agent <- @agents do %>
           <tr>
             <td>{agent["name"]}</td>
@@ -54,6 +76,15 @@ defmodule Mycelium.Web.Live.AgentsLive do
             <td>{agent["is_main"]}</td>
             <td>{agent["gateway_sandbox_name"]}</td>
             <td>{agent["gateway_state"]}</td>
+            <td>
+              <form class="inline" phx-submit="update">
+                <input type="hidden" name="id" value={agent["id"]} />
+                <input type="text" name="name" value={agent["name"]} required />
+                <button class="ghost" type="submit">Rename</button>
+              </form>
+              <button class="danger" phx-click="delete" phx-value-id={agent["id"]}
+                data-confirm="Delete this agent?">Delete</button>
+            </td>
           </tr>
         <% end %>
       </table>

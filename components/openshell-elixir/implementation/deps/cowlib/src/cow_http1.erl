@@ -16,6 +16,7 @@
 
 -export([parse_request_line/1]).
 -export([parse_status_line/1]).
+-export([ensure_status/1]).
 -export([status_to_integer/1]).
 -export([parse_headers/1]).
 
@@ -30,6 +31,7 @@
 -export_type([version/0]).
 
 -include("cow_inline.hrl").
+-include("cow_parse.hrl").
 
 -ifdef(TEST).
 -include_lib("stdlib/include/assert.hrl").
@@ -99,8 +101,20 @@ parse_status_line(<< "HTTP/1.0 ", Status/bits >>) ->
 parse_status_line(<<H, T, U, " ", Rest/bits>>, Version) ->
 	Status = status_to_integer(H, T, U),
 	{Pos, _} = binary:match(Rest, <<"\r">>),
-	<< StatusStr:Pos/binary, "\r\n", Rest2/bits >> = Rest,
-	{Version, Status, StatusStr, Rest2}.
+	<< Reason:Pos/binary, "\r\n", Rest2/bits >> = Rest,
+	ok = validate_reason_phrase(Reason),
+	{Version, Status, Reason, Rest2}.
+
+-spec ensure_status(binary()) -> binary().
+ensure_status(<<H, T, U, $\s, Reason/bits>> = Status)
+		when $0 =< H, H =< $9, $0 =< T, T =< $9, $0 =< U, U =< $9 ->
+	ok = validate_reason_phrase(Reason),
+	Status.
+
+validate_reason_phrase(<<C, R/bits>>) when ?IS_VCHAR_OBS(C) ->
+	validate_reason_phrase(R);
+validate_reason_phrase(<<>>) ->
+	ok.
 
 -spec status_to_integer(cow_http:status() | binary()) -> cow_http:status().
 status_to_integer(Status) when is_integer(Status) ->
@@ -127,7 +141,11 @@ parse_status_line_test_() ->
 		{<<"HTTP/1.1 500 Something very funny here\r\nRest">>,
 			{'HTTP/1.1', 500, <<"Something very funny here">>, <<"Rest">>}},
 		{<<"HTTP/1.1 200 \r\nRest">>,
-			{'HTTP/1.1', 200, <<>>, <<"Rest">>}}
+			{'HTTP/1.1', 200, <<>>, <<"Rest">>}},
+		{<<"HTTP/1.1 200 \t\r\nRest">>,
+			{'HTTP/1.1', 200, <<"\t">>, <<"Rest">>}},
+		{<<"HTTP/1.1 200 ", 128, "\r\nRest">>,
+			{'HTTP/1.1', 200, <<128>>, <<"Rest">>}}
 	],
 	[{V, fun() -> R = parse_status_line(V) end}
 		|| {V, R} <- Tests].
@@ -144,10 +162,35 @@ parse_status_line_error_test_() ->
 		<<"HTTP/1.1 42 Answer\r\n">>,
 		<<"HTTP/1.1 999999999 More than OK\r\n">>,
 		<<"content-type: text/plain\r\n">>,
-		<<0:80, "\r\n">>
+		<<0:80, "\r\n">>,
+		<<"HTTP/1.1 200 OK\nX\r\n">>,
+		<<"HTTP/1.1 200 ", 0, "\r\n">>,
+		<<"HTTP/1.1 200 ", 11, "\r\n">>,
+		<<"HTTP/1.1 200 ", 127, "\r\n">>
 	],
 	[{V, fun() -> ?assertError(_, parse_status_line(V)) end}
 		|| V <- Tests].
+
+ensure_status_test_() ->
+	Tests = [
+		<<"200 ">>,
+		<<"200 OK">>,
+		<<"200 \t">>,
+		<<"200 ", 128>>
+	],
+	[{V, fun() -> V = ensure_status(V) end} || V <- Tests].
+
+ensure_status_error_test_() ->
+	Tests = [
+		<<"200">>,
+		<<"20 OK">>,
+		<<"2000 OK">>,
+		<<"200 OK\nX">>,
+		<<"200 ", 0>>,
+		<<"200 ", 11>>,
+		<<"200 ", 127>>
+	],
+	[{V, fun() -> ?assertError(_, ensure_status(V)) end} || V <- Tests].
 
 horse_parse_status_line_200() ->
 	horse:repeat(200000,
@@ -181,20 +224,10 @@ parse_header(<< $\r, $\n, Rest/bits >>, Acc) ->
 parse_header(Data, Acc) ->
 	parse_hd_name(Data, Acc, <<>>).
 
-parse_hd_name(<< C, Rest/bits >>, Acc, SoFar) ->
-	case C of
-		$: -> parse_hd_before_value(Rest, Acc, SoFar);
-		$\s -> parse_hd_name_ws(Rest, Acc, SoFar);
-		$\t -> parse_hd_name_ws(Rest, Acc, SoFar);
-		_ -> ?LOWER(parse_hd_name, Rest, Acc, SoFar)
-	end.
-
-parse_hd_name_ws(<< C, Rest/bits >>, Acc, Name) ->
-	case C of
-		$: -> parse_hd_before_value(Rest, Acc, Name);
-		$\s -> parse_hd_name_ws(Rest, Acc, Name);
-		$\t -> parse_hd_name_ws(Rest, Acc, Name)
-	end.
+parse_hd_name(<< $:, Rest/bits >>, Acc, SoFar) when SoFar =/= <<>> ->
+	parse_hd_before_value(Rest, Acc, SoFar);
+parse_hd_name(<< C, Rest/bits >>, Acc, SoFar) when ?IS_TOKEN(C) ->
+	?LOWER(parse_hd_name, Rest, Acc, SoFar).
 
 parse_hd_before_value(<< $\s, Rest/bits >>, Acc, Name) ->
 	parse_hd_before_value(Rest, Acc, Name);
@@ -203,16 +236,29 @@ parse_hd_before_value(<< $\t, Rest/bits >>, Acc, Name) ->
 parse_hd_before_value(Data, Acc, Name) ->
 	parse_hd_value(Data, Acc, Name, <<>>).
 
-parse_hd_value(<< $\r, Rest/bits >>, Acc, Name, SoFar) ->
-	case Rest of
-		<< $\n, C, Rest2/bits >> when C =:= $\s; C =:= $\t ->
-			parse_hd_value(Rest2, Acc, Name, << SoFar/binary, C >>);
-		<< $\n, Rest2/bits >> ->
-			Value = clean_value_ws_end(SoFar, byte_size(SoFar) - 1),
-			parse_header(Rest2, [{Name, Value}|Acc])
-	end;
-parse_hd_value(<< C, Rest/bits >>, Acc, Name, SoFar) ->
+%% RFC 7230 obs-fold is CRLF 1*(SP / HTAB). Replace that with
+%% one SP and keep the octets already buffered, SP and HTAB
+%% included. Chromium does the same. RFC 9112's obs-fold also
+%% includes the OWS before the CRLF and does not keep it.
+%% A fold before any content is leading OWS: do not append
+%% the SP.
+parse_hd_value(<< $\r, $\n, C, Rest/bits >>, Acc, Name, <<>>)
+		when C =:= $\s; C =:= $\t ->
+	parse_hd_value(skip_rws(Rest), Acc, Name, <<>>);
+parse_hd_value(<< $\r, $\n, C, Rest/bits >>, Acc, Name, SoFar)
+		when C =:= $\s; C =:= $\t ->
+	parse_hd_value(skip_rws(Rest), Acc, Name, << SoFar/binary, $\s >>);
+parse_hd_value(<< $\r, $\n, Rest/bits >>, Acc, Name, SoFar) ->
+	parse_header(Rest, [{Name,
+		clean_value_ws_end(SoFar, byte_size(SoFar) - 1)}|Acc]);
+parse_hd_value(<< C, Rest/bits >>, Acc, Name, SoFar)
+		when ?IS_VCHAR_OBS(C) ->
 	parse_hd_value(Rest, Acc, Name, << SoFar/binary, C >>).
+
+skip_rws(<< C, Rest/bits >>) when C =:= $\s; C =:= $\t ->
+	skip_rws(Rest);
+skip_rws(Rest) ->
+	Rest.
 
 %% This function has been copied from cowboy_http.
 clean_value_ws_end(_, -1) ->
@@ -234,6 +280,38 @@ parse_headers_test_() ->
 			{[], <<"Rest">>}},
 		{<<"Server: Erlang/R17  \r\n\r\n">>,
 			{[{<<"server">>, <<"Erlang/R17">>}], <<>>}},
+		{<<"X-Token!: v\r\n\r\n">>,
+			{[{<<"x-token!">>, <<"v">>}], <<>>}},
+		{<<"Name:\r\n\r\n">>,
+			{[{<<"name">>, <<>>}], <<>>}},
+		{<<"Name:  a b \t\r\n\r\n">>,
+			{[{<<"name">>, <<"a b">>}], <<>>}},
+		{<<"Name: a\tb\r\n\r\n">>,
+			{[{<<"name">>, <<"a\tb">>}], <<>>}},
+		{<<"Name: ", 16#80, 16#ff, "\r\n\r\n">>,
+			{[{<<"name">>, <<16#80, 16#ff>>}], <<>>}},
+		{<<"Name: ab\r\n\tcd\r\n\r\n">>,
+			{[{<<"name">>, <<"ab cd">>}], <<>>}},
+		{<<"Name: ab \r\n \t cd\r\n\r\n">>,
+			{[{<<"name">>, <<"ab  cd">>}], <<>>}},
+		{<<"Name:\r\n v\r\n\r\n">>,
+			{[{<<"name">>, <<"v">>}], <<>>}},
+		{<<"Name:\r\n \t v\r\n\r\n">>,
+			{[{<<"name">>, <<"v">>}], <<>>}},
+		{<<"Name: ab\r\n c\r\n d\r\n\r\n">>,
+			{[{<<"name">>, <<"ab c d">>}], <<>>}},
+		{<<"Name: ab\r\n \r\n cd\r\n\r\n">>,
+			{[{<<"name">>, <<"ab  cd">>}], <<>>}},
+		{<<"Name: ab\r\n \r\n \r\n cd\r\n\r\n">>,
+			{[{<<"name">>, <<"ab   cd">>}], <<>>}},
+		{<<"Name: ab\r\n \r\n \t cd\r\n\r\n">>,
+			{[{<<"name">>, <<"ab  cd">>}], <<>>}},
+		{<<"Name: ab\r\n \r\n \r\n\r\n">>,
+			{[{<<"name">>, <<"ab">>}], <<>>}},
+		{<<"Name: ab\r\n cd \t\r\n\r\n">>,
+			{[{<<"name">>, <<"ab cd">>}], <<>>}},
+		{<<"Name: ab\r\n x \r\n y\r\n\r\n">>,
+			{[{<<"name">>, <<"ab x  y">>}], <<>>}},
 		{<<"Server: Erlang/R17\r\n"
 			"Date: Sun, 23 Feb 2014 09:30:39 GMT\r\n"
 			"Multiline-Header: why hello!\r\n"
@@ -260,7 +338,21 @@ parse_headers_error_test_() ->
 		<<"content-type: text/plain\r\nMalformed\r\n\r\n">>,
 		<<"HTTP/1.1 200 OK\r\n\r\n">>,
 		<<0:80, "\r\n\r\n">>,
-		<<"content-type: text/plain\r\ncontent-length: 12\r\n">>
+		<<"content-type: text/plain\r\ncontent-length: 12\r\n">>,
+		<<": v\r\n\r\n">>,
+		<<" Name: v\r\n\r\n">>,
+		<<"\tName: v\r\n\r\n">>,
+		<<"Name : v\r\n\r\n">>,
+		<<"Name\t: v\r\n\r\n">>,
+		<<"Foo(Bar): v\r\n\r\n">>,
+		<<"a\0b: v\r\n\r\n">>,
+		<<"Name: ab\r\n c", 1, "d\r\n\r\n">>,
+		<<"Name: a\0b\r\n\r\n">>,
+		<<"Name: a\nb\r\n\r\n">>,
+		<<"Name: a\rb\r\n\r\n">>,
+		<<"Name: a", 127, "b\r\n\r\n">>,
+		<<"Name: a", 1, "b\r\n\r\n">>,
+		<<"Name: a", 31, "b\r\n\r\n">>
 	],
 	[{V, fun() -> ?assertError(_, parse_headers(V)) end}
 		|| V <- Tests].

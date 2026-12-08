@@ -34,6 +34,7 @@
 -export_type([headers/0]).
 
 -include("cow_inline.hrl").
+-include("cow_parse.hrl").
 
 -define(TEST1_MIME, <<
 	"This is a message with multiple parts in MIME format.\r\n"
@@ -209,21 +210,12 @@ before_parse_headers(<< "\r\n", Stream/bits >>) ->
 	%% There is a line break right after the boundary, skip it.
 	parse_hd_name(Stream, [], <<>>).
 
-parse_hd_name(<< C, Rest/bits >>, H, SoFar) ->
-	case C of
-		$: -> parse_hd_before_value(Rest, H, SoFar);
-		$\s -> parse_hd_name_ws(Rest, H, SoFar);
-		$\t -> parse_hd_name_ws(Rest, H, SoFar);
-		$\0 -> error(invalid_header_name);
-		_ -> ?LOWER(parse_hd_name, Rest, H, SoFar)
-	end.
-
-parse_hd_name_ws(<< C, Rest/bits >>, H, Name) ->
-	case C of
-		$\s -> parse_hd_name_ws(Rest, H, Name);
-		$\t -> parse_hd_name_ws(Rest, H, Name);
-		$: -> parse_hd_before_value(Rest, H, Name)
-	end.
+parse_hd_name(<< $:, Rest/bits >>, H, SoFar) when SoFar =/= <<>> ->
+	parse_hd_before_value(Rest, H, SoFar);
+parse_hd_name(<< C, Rest/bits >>, H, SoFar) when ?IS_FTEXT(C) ->
+	?LOWER(parse_hd_name, Rest, H, SoFar);
+parse_hd_name(<< _, _/bits >>, _, _) ->
+	error(invalid_header_name).
 
 parse_hd_before_value(<< $\s, Rest/bits >>, H, N) ->
 	parse_hd_before_value(Rest, H, N);
@@ -236,15 +228,28 @@ parse_hd_value(<< $\r, Rest/bits >>, Headers, Name, SoFar) ->
 	case Rest of
 		<< "\n\r\n", Rest2/bits >> ->
 			{ok, [{Name, SoFar}|Headers], Rest2};
-		<< $\n, C, Rest2/bits >> when C =:= $\s; C =:= $\t ->
-			parse_hd_value(Rest2, Headers, Name, SoFar);
+		%% Unfolding removes the CRLF and keeps the WSP.
+		%% Do not collapse that WSP the way cow_http1 does.
+		%% Before any value octet the WSP is still leading.
+		<< $\n, C, Rest2/bits >>
+				when C =:= $\s, SoFar =:= <<>>;
+					C =:= $\t, SoFar =:= <<>> ->
+			parse_hd_before_value(Rest2, Headers, Name);
+		<< $\n, C, Rest2/bits >>
+				when C =:= $\s, SoFar =/= <<>>;
+					C =:= $\t, SoFar =/= <<>> ->
+			parse_hd_value(Rest2, Headers, Name, << SoFar/binary, C >>);
 		<< $\n, Rest2/bits >> ->
-			parse_hd_name(Rest2, [{Name, SoFar}|Headers], <<>>)
+			parse_hd_name(Rest2, [{Name, SoFar}|Headers], <<>>);
+		_ ->
+			error(invalid_header_value)
 	end;
-parse_hd_value(<< $\0, _/bits >>, _, _, _) ->
-	error(invalid_header_value);
-parse_hd_value(<< C, Rest/bits >>, H, N, SoFar) ->
-	parse_hd_value(Rest, H, N, << SoFar/binary, C >>).
+%% VCHAR, SP, HTAB, or obs-text. 0x80-0xFF stays because
+%% browsers send raw UTF-8 in filename and name.
+parse_hd_value(<< C, Rest/bits >>, H, N, SoFar) when ?IS_VCHAR_OBS(C) ->
+	parse_hd_value(Rest, H, N, << SoFar/binary, C >>);
+parse_hd_value(<< _, _/bits >>, _, _, _) ->
+	error(invalid_header_value).
 
 %% @doc Parse the body of the current multipart part.
 %%
@@ -403,6 +408,127 @@ parse_partial_test() ->
 		= parse_body(<<"boundary\r\n--">>, <<"boundary">>),
 	ok.
 
+parse_hd_name_test_() ->
+	Boundary = <<"deadbeef">>,
+	Tests = [
+		{<<"x/y: v\r\n\r\n">>, [{<<"x/y">>, <<"v">>}]},
+		{<<"X(Y): v\r\n\r\n">>, [{<<"x(y)">>, <<"v">>}]},
+		{<<"!: v\r\n\r\n">>, [{<<"!">>, <<"v">>}]},
+		{<<"9: v\r\n\r\n">>, [{<<"9">>, <<"v">>}]},
+		{<<";: v\r\n\r\n">>, [{<<";">>, <<"v">>}]},
+		{<<"~: v\r\n\r\n">>, [{<<"~">>, <<"v">>}]}
+	],
+	[{V, fun() ->
+		{ok, Expected, <<"--deadbeef--">>} = parse_headers(
+			<<"--deadbeef\r\n", V/binary, "--deadbeef--">>, Boundary)
+	end} || {V, Expected} <- Tests].
+
+parse_hd_name_error_test_() ->
+	Boundary = <<"deadbeef">>,
+	Tests = [
+		<<": v\r\n\r\n">>,
+		<<" : v\r\n\r\n">>,
+		<<"Name : v\r\n\r\n">>,
+		<<"X Y: v\r\n\r\n">>,
+		<<"a\t: v\r\n\r\n">>,
+		<<$a, 31, ": v\r\n\r\n">>,
+		<<$a, 127, ": v\r\n\r\n">>,
+		<<$a, 128, ": v\r\n\r\n">>
+	],
+	[{V, fun() ->
+		ok = try parse_headers(<<"--deadbeef\r\n", V/binary>>, Boundary) of
+			_ -> error(unexpected_success)
+		catch
+			error:invalid_header_name -> ok
+		end
+	end} || V <- Tests].
+
+parse_hd_value_test_() ->
+	Boundary = <<"deadbeef">>,
+	Tests = [
+		{<<"n:\r\n\r\n">>, [{<<"n">>, <<>>}]},
+		{<<"n: \t \r\n\r\n">>, [{<<"n">>, <<>>}]},
+		{<<"n:   v\r\n\r\n">>, [{<<"n">>, <<"v">>}]},
+		{<<"n:\tv\r\n\r\n">>, [{<<"n">>, <<"v">>}]},
+		{<<"n: \t v\r\n\r\n">>, [{<<"n">>, <<"v">>}]},
+		{<<"n:\r\n v\r\n\r\n">>, [{<<"n">>, <<"v">>}]},
+		{<<"n:\r\n\tv\r\n\r\n">>, [{<<"n">>, <<"v">>}]},
+		{<<"n: v \r\n\r\n">>, [{<<"n">>, <<"v ">>}]},
+		{<<"n: v\t\r\n\r\n">>, [{<<"n">>, <<"v\t">>}]},
+		{<<"n: v \t \r\n\r\n">>, [{<<"n">>, <<"v \t ">>}]},
+		{<<"n: a \tb\r\n\r\n">>, [{<<"n">>, <<"a \tb">>}]},
+		{<<"n: !\r\n\r\n">>, [{<<"n">>, <<"!">>}]},
+		{<<"n: ~\r\n\r\n">>, [{<<"n">>, <<"~">>}]},
+		{<<$n, ": ", 128, "\r\n\r\n">>, [{<<"n">>, <<128>>}]},
+		{<<$n, ": ", 255, "\r\n\r\n">>, [{<<"n">>, <<255>>}]},
+		{<<"n: ", 195, 169, "\r\n\r\n">>, [{<<"n">>, <<195, 169>>}]},
+		{<<"n: %22%0A%0D\\\"\r\n\r\n">>, [{<<"n">>, <<"%22%0A%0D\\\"">>}]},
+		{<<"n: v \r\nx: y\r\n\r\n">>,
+			[{<<"x">>, <<"y">>}, {<<"n">>, <<"v ">>}]},
+		{<<"n: ab\r\n cd\r\n\r\n">>, [{<<"n">>, <<"ab cd">>}]},
+		{<<"n: ab\r\n\tcd\r\n\r\n">>, [{<<"n">>, <<"ab\tcd">>}]},
+		{<<"n: ab\r\n  cd\r\n\r\n">>, [{<<"n">>, <<"ab  cd">>}]},
+		{<<"n: ab\r\n \tcd\r\n\r\n">>, [{<<"n">>, <<"ab \tcd">>}]},
+		{<<"n: ab \r\n cd\r\n\r\n">>, [{<<"n">>, <<"ab  cd">>}]},
+		{<<"n: ab\r\n cd\r\n ef\r\n\r\n">>, [{<<"n">>, <<"ab cd ef">>}]},
+		{<<"n: v\r\n \r\n\r\n">>, [{<<"n">>, <<"v ">>}]},
+		{<<"n: v\r\n\t\r\n\r\n">>, [{<<"n">>, <<"v\t">>}]},
+		{<<"n:\r\n  v\r\n\r\n">>, [{<<"n">>, <<"v">>}]},
+		{<<"n:\r\n \tv\r\n\r\n">>, [{<<"n">>, <<"v">>}]},
+		{<<"n:\r\n \r\n\r\n">>, [{<<"n">>, <<>>}]},
+		{<<"n:\r\n\t\r\n\r\n">>, [{<<"n">>, <<>>}]},
+		{<<"n: filename=\"evil\r\n .php\"\r\n\r\n">>,
+			[{<<"n">>, <<"filename=\"evil .php\"">>}]},
+		{<<"n: name=\"a\"\r\n\tb\r\n\r\n">>,
+			[{<<"n">>, <<"name=\"a\"\tb">>}]},
+		{<<"n: ab\r\nx: y\r\n\r\n">>,
+			[{<<"x">>, <<"y">>}, {<<"n">>, <<"ab">>}]}
+	],
+	[{V, fun() ->
+		{ok, Expected, <<"--deadbeef--">>} = parse_headers(
+			<<"--deadbeef\r\n", V/binary, "--deadbeef--">>, Boundary)
+	end} || {V, Expected} <- Tests].
+
+%% Many leading folds must stay linear. Copying the tail on
+%% each fold is quadratic.
+parse_hd_leading_fold_cost_test() ->
+	_ = leading_fold_reductions(200),
+	R1 = leading_fold_reductions(1000),
+	R8 = leading_fold_reductions(8000),
+	case R8 < R1 * 24 of
+		true -> ok;
+		false -> error({R1, R8})
+	end.
+
+leading_fold_reductions(N) ->
+	Fold = binary:copy(<<"\r\n ">>, N),
+	Bin = <<"--deadbeef\r\nn:", Fold/binary, "v\r\n\r\n--deadbeef--">>,
+	{reductions, R0} = erlang:process_info(self(), reductions),
+	{ok, [{<<"n">>, <<"v">>}], <<"--deadbeef--">>}
+		= parse_headers(Bin, <<"deadbeef">>),
+	{reductions, R1} = erlang:process_info(self(), reductions),
+	R1 - R0.
+
+parse_hd_value_error_test_() ->
+	Boundary = <<"deadbeef">>,
+	Tests = [
+		<<$n, ": a", 1, "b\r\n\r\n">>,
+		<<$n, ": a", 31, "b\r\n\r\n">>,
+		<<$n, ": a", 127, "b\r\n\r\n">>,
+		<<"n: a\nb\r\n\r\n">>,
+		<<"n: a\rb\r\n\r\n">>,
+		<<"n: a\r\r\n\r\n">>,
+		<<$n, ": ", 10, "\r\n\r\n">>,
+		<<$n, ": ", 127, "\r\n\r\n">>
+	],
+	[{V, fun() ->
+		ok = try parse_headers(<<"--deadbeef\r\n", V/binary>>, Boundary) of
+			_ -> error(unexpected_success)
+		catch
+			error:invalid_header_value -> ok
+		end
+	end} || V <- Tests].
+
 parse_headers_reject_nul_test_() ->
 	Boundary = <<"deadbeef">>,
 	Tests = [
@@ -470,10 +596,37 @@ part(Boundary, Headers) ->
 
 headers_to_iolist([], Acc) ->
 	lists:reverse([<<"\r\n">>|Acc]);
-headers_to_iolist([{N, V}|Tail], Acc) ->
+headers_to_iolist([{N0, V0}|Tail], Acc) ->
+	N = ensure_hd_name(N0),
+	V = ensure_hd_value(V0),
 	%% We don't want to create a sublist so we list the
 	%% values in reverse order so that it gets reversed properly.
 	headers_to_iolist(Tail, [<<"\r\n">>, V, <<": ">>, N|Acc]).
+
+-spec ensure_hd_name(iodata()) -> binary().
+ensure_hd_name(Name0) ->
+	Name = iolist_to_binary(Name0),
+	ok = validate_hd_name(Name),
+	Name.
+
+validate_hd_name(Name) when Name =/= <<>> ->
+	validate_hd_name1(Name).
+
+validate_hd_name1(<< C, R/bits >>) when ?IS_FTEXT(C) ->
+	validate_hd_name1(R);
+validate_hd_name1(<<>>) ->
+	ok.
+
+-spec ensure_hd_value(iodata()) -> binary().
+ensure_hd_value(Value0) ->
+	Value = iolist_to_binary(Value0),
+	ok = validate_hd_value(Value),
+	Value.
+
+validate_hd_value(<< C, R/bits >>) when ?IS_VCHAR_OBS(C) ->
+	validate_hd_value(R);
+validate_hd_value(<<>>) ->
+	ok.
 
 %% @doc Return the closing delimiter of the multipart message.
 
@@ -496,6 +649,140 @@ build_test() ->
 		close(?TEST1_BOUNDARY)
 	])),
 	ok.
+
+part_hd_name_test() ->
+	[<<"\r\n--">>, <<"b">>, <<"\r\n">>,
+		[<<"Content-Type">>, <<": ">>, <<"text/plain">>, <<"\r\n">>, <<"\r\n">>]]
+		= part(<<"b">>, [{["Content-", "Type"], <<"text/plain">>}]),
+	[<<"\r\n--">>, <<"b">>, <<"\r\n">>,
+		[<<"x/y">>, <<": ">>, <<"v">>, <<"\r\n">>, <<"\r\n">>]]
+		= part(<<"b">>, [{<<"x/y">>, <<"v">>}]),
+	ok.
+
+ensure_hd_name_test_() ->
+	Tests = [
+		{<<"!">>, <<"!">>},
+		{<<$9>>, <<$9>>},
+		{<<$;>>, <<$;>>},
+		{<<$~>>, <<$~>>},
+		{<<"x/y">>, <<"x/y">>},
+		{<<"x(y)">>, <<"x(y)">>},
+		{<<"\"(),/;<=>?@[\\]{}">>, <<"\"(),/;<=>?@[\\]{}">>},
+		{<<"Content-Type">>, <<"Content-Type">>},
+		{["Content-", "Type"], <<"Content-Type">>},
+		{[$C, $o, $n, $t, $e, $n, $t, $-, $T, $y, $p, $e], <<"Content-Type">>}
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [V])),
+		fun() -> Expected = ensure_hd_name(V) end}
+			|| {V, Expected} <- Tests].
+
+ensure_hd_name_error_test_() ->
+	Tests = [
+		<<>>,
+		<<" ">>, <<"\t">>,
+		<<":">>, <<"a b">>, <<"a:b">>, <<"a\tb">>,
+		<<0>>, <<31>>, <<32>>, <<58>>, <<127>>, <<128>>,
+		<<195, 169>>,
+		["a", $\s, "b"],
+		undefined
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [V])),
+		fun() ->
+			ok = try ensure_hd_name(V) of
+				_ -> error(unexpected_success)
+			catch
+				error:function_clause -> ok;
+				error:badarg -> ok
+			end
+		end} || V <- Tests].
+
+part_hd_name_error_test_() ->
+	Tests = [
+		<<>>,
+		<<" ">>,
+		["a", $\s, "b"],
+		undefined
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [V])),
+		fun() ->
+			ok = try part(<<"b">>, [{V, <<"v">>}]) of
+				_ -> error(unexpected_success)
+			catch
+				error:function_clause -> ok;
+				error:badarg -> ok
+			end
+		end} || V <- Tests].
+
+part_hd_value_test() ->
+	[<<"\r\n--">>, <<"b">>, <<"\r\n">>, [
+		<<"n">>, <<": ">>, <<"a b">>, <<"\r\n">>,
+		<<"n2">>, <<": ">>, <<>>, <<"\r\n">>,
+		<<"\r\n">>
+	]] = part(<<"b">>, [
+		{<<"n">>, ["a", $\s, "b"]},
+		{<<"n2">>, <<>>}
+	]),
+	[<<"\r\n--">>, <<"b">>, <<"\r\n">>, [
+		<<"n">>, <<": ">>, <<" v ">>, <<"\r\n">>,
+		<<"\r\n">>
+	]] = part(<<"b">>, [{<<"n">>, <<" v ">>}]),
+	ok.
+
+ensure_hd_value_test_() ->
+	Tests = [
+		{<<>>, <<>>},
+		{<<"v">>, <<"v">>},
+		{<<" ">>, <<" ">>},
+		{<<"\t">>, <<"\t">>},
+		{<<" v ">>, <<" v ">>},
+		{<<"\tv\t">>, <<"\tv\t">>},
+		{<<"a b">>, <<"a b">>},
+		{<<"a\tb">>, <<"a\tb">>},
+		{<<"!">>, <<"!">>},
+		{<<"~">>, <<"~">>},
+		{<<128>>, <<128>>},
+		{<<255>>, <<255>>},
+		{<<195, 169>>, <<195, 169>>},
+		{<<"%22%0A%0D\\\"">>, <<"%22%0A%0D\\\"">>},
+		{["a", $\s, "b"], <<"a b">>},
+		{[$a, $\s, $b], <<"a b">>}
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [V])),
+		fun() -> Expected = ensure_hd_value(V) end}
+			|| {V, Expected} <- Tests].
+
+ensure_hd_value_error_test_() ->
+	Tests = [
+		<<0>>, <<1>>, <<31>>, <<10>>, <<13>>, <<127>>,
+		<<"a\nb">>, <<"a\rb">>, <<"a\r\n\r\nb">>,
+		undefined
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [V])),
+		fun() ->
+			ok = try ensure_hd_value(V) of
+				_ -> error(unexpected_success)
+			catch
+				error:function_clause -> ok;
+				error:badarg -> ok
+			end
+		end} || V <- Tests].
+
+part_hd_value_error_test_() ->
+	Tests = [
+		<<"a\r\n\r\nb">>,
+		<<"\n">>,
+		<<1>>,
+		undefined
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [V])),
+		fun() ->
+			ok = try part(<<"b">>, [{<<"n">>, V}]) of
+				_ -> error(unexpected_success)
+			catch
+				error:function_clause -> ok;
+				error:badarg -> ok
+			end
+		end} || V <- Tests].
 
 identity_test() ->
 	B = boundary(),
@@ -595,9 +882,9 @@ parse_cd_type(<<>>, Acc) ->
 	{Acc, []};
 parse_cd_type(<< C, Rest/bits >>, Acc) ->
 	case C of
-		$; -> {Acc, parse_before_param(Rest, [])};
-		$\s -> {Acc, parse_before_param(Rest, [])};
-		$\t -> {Acc, parse_before_param(Rest, [])};
+		$; -> {Acc, parse_before_param(Rest, [], disposition)};
+		$\s -> {Acc, parse_before_param(Rest, [], disposition)};
+		$\t -> {Acc, parse_before_param(Rest, [], disposition)};
 		_ -> ?LOWER(parse_cd_type, Rest, Acc)
 	end.
 
@@ -624,7 +911,18 @@ parse_content_disposition_test_() ->
 		{<<"file; filename=\"file1.txt\"">>,
 			{<<"file">>, [{<<"filename">>, <<"file1.txt">>}]}},
 		{<<"file; filename=\"file2.gif\"">>,
-			{<<"file">>, [{<<"filename">>, <<"file2.gif">>}]}}
+			{<<"file">>, [{<<"filename">>, <<"file2.gif">>}]}},
+		{<<"form-data; name=\"file\"; filename=\"z:\\tmp\\test.txt\"">>,
+			{<<"form-data">>, [
+				{<<"name">>, <<"file">>},
+				{<<"filename">>, <<"z:\\tmp\\test.txt">>}
+			]}},
+		{<<"form-data; name=\"a\\b\"">>,
+			{<<"form-data">>, [{<<"name">>, <<"a\\b">>}]}},
+		{<<"form-data; filename=\"foo\\\"">>,
+			{<<"form-data">>, [{<<"filename">>, <<"foo\\">>}]}},
+		{<<"form-data; name=\"a%22b%0D%0A\"">>,
+			{<<"form-data">>, [{<<"name">>, <<"a%22b%0D%0A">>}]}}
 	],
 	[{V, fun() -> R = parse_content_disposition(V) end} || {V, R} <- Tests].
 
@@ -691,9 +989,9 @@ parse_ct_subtype(<<>>, Type, Subtype) when Subtype =/= <<>> ->
 	{Type, Subtype, []};
 parse_ct_subtype(<< C, Rest/bits >>, Type, Acc) ->
 	case C of
-		$; -> {Type, Acc, parse_before_param(Rest, [])};
-		$\s -> {Type, Acc, parse_before_param(Rest, [])};
-		$\t -> {Type, Acc, parse_before_param(Rest, [])};
+		$; -> {Type, Acc, parse_before_param(Rest, [], content_type)};
+		$\s -> {Type, Acc, parse_before_param(Rest, [], content_type)};
+		$\t -> {Type, Acc, parse_before_param(Rest, [], content_type)};
 		_ -> ?LOWER(parse_ct_subtype, Rest, Type, Acc)
 	end.
 
@@ -708,6 +1006,10 @@ parse_content_type_test_() ->
 			{<<"text">>, <<"plain">>, [{<<"charset">>, <<"us-ascii">>}]}},
 		{<<"text/plain; charset=\"us-ascii\"">>,
 			{<<"text">>, <<"plain">>, [{<<"charset">>, <<"us-ascii">>}]}},
+		{<<"text/plain; charset=\"a\\b\"">>,
+			{<<"text">>, <<"plain">>, [{<<"charset">>, <<"ab">>}]}},
+		{<<"text/plain; charset=\"a\\\\b\"">>,
+			{<<"text">>, <<"plain">>, [{<<"charset">>, <<"a\\b">>}]}},
 		{<<"multipart/form-data; boundary=AaB03x">>,
 			{<<"multipart">>, <<"form-data">>,
 				[{<<"boundary">>, <<"AaB03x">>}]}},
@@ -749,50 +1051,62 @@ horse_parse_content_type_five() ->
 
 %% @doc Parse RFC 2045 parameters.
 
-parse_before_param(<<>>, Params) ->
+parse_before_param(<<>>, Params, _Kind) ->
 	lists:reverse(Params);
-parse_before_param(<< C, Rest/bits >>, Params) ->
+parse_before_param(<< C, Rest/bits >>, Params, Kind) ->
 	case C of
-		$; -> parse_before_param(Rest, Params);
-		$\s -> parse_before_param(Rest, Params);
-		$\t -> parse_before_param(Rest, Params);
-		_ -> ?LOWER(parse_param_name, Rest, Params, <<>>)
+		$; -> parse_before_param(Rest, Params, Kind);
+		$\s -> parse_before_param(Rest, Params, Kind);
+		$\t -> parse_before_param(Rest, Params, Kind);
+		_ -> ?LOWER(parse_param_name, Rest, Params, Kind, <<>>)
 	end.
 
-parse_param_name(<<>>, Params, Acc) ->
+parse_param_name(<<>>, Params, _Kind, Acc) ->
 	lists:reverse([{Acc, <<>>}|Params]);
-parse_param_name(<< C, Rest/bits >>, Params, Acc) ->
+parse_param_name(<< C, Rest/bits >>, Params, Kind, Acc) ->
 	case C of
-		$= -> parse_param_value(Rest, Params, Acc);
-		_ -> ?LOWER(parse_param_name, Rest, Params, Acc)
+		$= -> parse_param_value(Rest, Params, Kind, Acc);
+		_ -> ?LOWER(parse_param_name, Rest, Params, Kind, Acc)
 	end.
 
-parse_param_value(<<>>, Params, Name) ->
+parse_param_value(<<>>, Params, _Kind, Name) ->
 	lists:reverse([{Name, <<>>}|Params]);
-parse_param_value(<< C, Rest/bits >>, Params, Name) ->
+parse_param_value(<< $", Rest/bits >>, Params, disposition, Name) ->
+	parse_cd_quoted_value(Rest, Params, Name, <<>>);
+parse_param_value(<< $", Rest/bits >>, Params, content_type, Name) ->
+	parse_ct_quoted_value(Rest, Params, Name, <<>>);
+parse_param_value(<< C, Rest/bits >>, Params, Kind, Name) ->
 	case C of
-		$" -> parse_param_quoted_value(Rest, Params, Name, <<>>);
-		$; -> parse_before_param(Rest, [{Name, <<>>}|Params]);
-		$\s -> parse_before_param(Rest, [{Name, <<>>}|Params]);
-		$\t -> parse_before_param(Rest, [{Name, <<>>}|Params]);
-		C -> parse_param_value(Rest, Params, Name, << C >>)
+		$; -> parse_before_param(Rest, [{Name, <<>>}|Params], Kind);
+		$\s -> parse_before_param(Rest, [{Name, <<>>}|Params], Kind);
+		$\t -> parse_before_param(Rest, [{Name, <<>>}|Params], Kind);
+		C -> parse_param_value(Rest, Params, Kind, Name, << C >>)
 	end.
 
-parse_param_value(<<>>, Params, Name, Acc) ->
+parse_param_value(<<>>, Params, _Kind, Name, Acc) ->
 	lists:reverse([{Name, Acc}|Params]);
-parse_param_value(<< C, Rest/bits >>, Params, Name, Acc) ->
+parse_param_value(<< C, Rest/bits >>, Params, Kind, Name, Acc) ->
 	case C of
-		$; -> parse_before_param(Rest, [{Name, Acc}|Params]);
-		$\s -> parse_before_param(Rest, [{Name, Acc}|Params]);
-		$\t -> parse_before_param(Rest, [{Name, Acc}|Params]);
-		C -> parse_param_value(Rest, Params, Name, << Acc/binary, C >>)
+		$; -> parse_before_param(Rest, [{Name, Acc}|Params], Kind);
+		$\s -> parse_before_param(Rest, [{Name, Acc}|Params], Kind);
+		$\t -> parse_before_param(Rest, [{Name, Acc}|Params], Kind);
+		C -> parse_param_value(Rest, Params, Kind, Name, << Acc/binary, C >>)
 	end.
 
 %% We expect a final $" so no need to test for <<>>.
-parse_param_quoted_value(<< $\\, C, Rest/bits >>, Params, Name, Acc) ->
-	parse_param_quoted_value(Rest, Params, Name, << Acc/binary, C >>);
-parse_param_quoted_value(<< $", Rest/bits >>, Params, Name, Acc) ->
-	parse_before_param(Rest, [{Name, Acc}|Params]);
-parse_param_quoted_value(<< C, Rest/bits >>, Params, Name, Acc)
+parse_cd_quoted_value(<< $", Rest/bits >>, Params, Name, Acc) ->
+	parse_before_param(Rest, [{Name, Acc}|Params], disposition);
+%% HTML multipart leaves "\" as a byte inside quotes.
+%% This is an HTML exception to the RFC 822 quoted-pair algorithm.
+parse_cd_quoted_value(<< C, Rest/bits >>, Params, Name, Acc)
 		when C =/= $\r ->
-	parse_param_quoted_value(Rest, Params, Name, << Acc/binary, C >>).
+	parse_cd_quoted_value(Rest, Params, Name, << Acc/binary, C >>).
+
+%% We expect a final $" so no need to test for <<>>.
+parse_ct_quoted_value(<< $\\, C, Rest/bits >>, Params, Name, Acc) ->
+	parse_ct_quoted_value(Rest, Params, Name, << Acc/binary, C >>);
+parse_ct_quoted_value(<< $", Rest/bits >>, Params, Name, Acc) ->
+	parse_before_param(Rest, [{Name, Acc}|Params], content_type);
+parse_ct_quoted_value(<< C, Rest/bits >>, Params, Name, Acc)
+		when C =/= $\r ->
+	parse_ct_quoted_value(Rest, Params, Name, << Acc/binary, C >>).

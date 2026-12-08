@@ -5,7 +5,7 @@ defmodule Openshell.MixProject do
       app: :openshell,
       version: "0.1.0",
       elixir: "~> 1.18",
-      deps: [{:grpc, "~> 1.1"}, {:protobuf, "~> 0.14"}]
+      deps: [{:grpc, "~> 1.1"}, {:gun, "~> 2.7"}, {:protobuf, "~> 0.14"}]
     ]
   end
   def application,

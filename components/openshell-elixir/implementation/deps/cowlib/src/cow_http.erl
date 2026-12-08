@@ -42,8 +42,11 @@
 
 %% Validation functions.
 
+-export([ensure_absolute_path/1]).
+-export([ensure_field_value/1]).
 -export([ensure_scheme/1]).
 -export([ensure_token/1]).
+-export([ensure_token_lowercase/1]).
 
 %% Types used by all versions of HTTP.
 
@@ -218,16 +221,23 @@ request_pseudo_headers([{<<":scheme">>, Scheme}|Tail], PseudoHeaders) ->
 request_pseudo_headers([{<<":authority">>, _}|_], #{authority := _}) ->
 	{error, multiple_authority_pseudo_headers};
 request_pseudo_headers([{<<":authority">>, Authority}|Tail], PseudoHeaders) ->
-	case validate_header(Authority) of
-		ok -> request_pseudo_headers(Tail, PseudoHeaders#{authority => Authority});
-		error -> {error, invalid_pseudo_header}
+	try validate_field_value(Authority) of
+		ok -> request_pseudo_headers(Tail, PseudoHeaders#{authority => Authority})
+	catch _:_ ->
+		{error, invalid_pseudo_header}
 	end;
 request_pseudo_headers([{<<":path">>, _}|_], #{path := _}) ->
 	{error, multiple_path_pseudo_headers};
+%% <<>> and <<"*">> are judged once method and scheme are known.
+request_pseudo_headers([{<<":path">>, <<>>}|Tail], PseudoHeaders) ->
+	request_pseudo_headers(Tail, PseudoHeaders#{path => <<>>});
+request_pseudo_headers([{<<":path">>, <<"*">>}|Tail], PseudoHeaders) ->
+	request_pseudo_headers(Tail, PseudoHeaders#{path => <<"*">>});
 request_pseudo_headers([{<<":path">>, Path}|Tail], PseudoHeaders) ->
-	case validate_path(Path) of
-		ok -> request_pseudo_headers(Tail, PseudoHeaders#{path => Path});
-		error -> {error, invalid_pseudo_header}
+	try validate_absolute_path(Path) of
+		ok -> request_pseudo_headers(Tail, PseudoHeaders#{path => Path})
+	catch _:_ ->
+		{error, invalid_pseudo_header}
 	end;
 request_pseudo_headers([{<<":protocol">>, _}|_], #{protocol := _}) ->
 	{error, multiple_protocol_pseudo_headers};
@@ -239,8 +249,36 @@ request_pseudo_headers([{<<":protocol">>, Protocol}|Tail], PseudoHeaders) ->
 	end;
 request_pseudo_headers([{<<":", _/bits>>, _}|_], _) ->
 	{error, invalid_pseudo_header};
+%% <<>> is allowed only when the scheme is not http or https.
+request_pseudo_headers(Headers, PseudoHeaders=#{path := <<>>, scheme := Scheme}) ->
+	case is_http_scheme(Scheme) of
+		true ->
+			{error, invalid_pseudo_header};
+		false ->
+			{ok, PseudoHeaders, Headers}
+	end;
+%% <<"*">> is allowed only for OPTIONS.
+request_pseudo_headers(Headers, PseudoHeaders=#{path := <<"*">>,
+		method := <<"OPTIONS">>}) ->
+	{ok, PseudoHeaders, Headers};
+request_pseudo_headers(_, #{path := <<"*">>}) ->
+	{error, invalid_pseudo_header};
 request_pseudo_headers(Headers, PseudoHeaders) ->
 	{ok, PseudoHeaders, Headers}.
+
+is_http_scheme(<<H, T1, T2, P>>) ->
+	(H =:= $h orelse H =:= $H) andalso
+	(T1 =:= $t orelse T1 =:= $T) andalso
+	(T2 =:= $t orelse T2 =:= $T) andalso
+	(P =:= $p orelse P =:= $P);
+is_http_scheme(<<H, T1, T2, P, S>>) ->
+	(H =:= $h orelse H =:= $H) andalso
+	(T1 =:= $t orelse T1 =:= $T) andalso
+	(T2 =:= $t orelse T2 =:= $T) andalso
+	(P =:= $p orelse P =:= $P) andalso
+	(S =:= $s orelse S =:= $S);
+is_http_scheme(_) ->
+	false.
 
 response_pseudo_headers([{<<":status">>, _}|_], #{status := _}) ->
 	{error, multiple_status_pseudo_headers};
@@ -266,10 +304,15 @@ trailers_have_pseudo_headers([_|Tail]) ->
 %% Rejecting invalid regular headers might be a bit too strong for clients.
 regular_headers(Headers, Type, ReqMethod, IsFin, PseudoHeaders) ->
 	case regular_headers(Headers, Type) of
-		ok when Type =:= request ->
-			request_expected_size(Headers, IsFin, PseudoHeaders);
-		ok when Type =:= push_promise ->
-			return_push_promise(Headers, PseudoHeaders);
+		ok when Type =:= request; Type =:= push_promise ->
+			case check_host_authority(Headers, PseudoHeaders) of
+				ok when Type =:= request ->
+					request_expected_size(Headers, IsFin, PseudoHeaders);
+				ok when Type =:= push_promise ->
+					return_push_promise(Headers, PseudoHeaders);
+				Error = {error, _} ->
+					Error
+			end;
 		ok when Type =:= response ->
 			response_expected_size(Headers, ReqMethod, IsFin, PseudoHeaders);
 		ok when Type =:= trailers ->
@@ -299,36 +342,570 @@ regular_headers([{<<"te">>, Value}|_], request) when Value =/= <<"trailers">> ->
 regular_headers([{<<"te">>, _}|_], Type) when Type =/= request ->
 	{error, invalid_te_header};
 regular_headers([{Name, Value}|Tail], Type) ->
-	Pattern = [
-		<<$A>>, <<$B>>, <<$C>>, <<$D>>, <<$E>>, <<$F>>, <<$G>>, <<$H>>, <<$I>>,
-		<<$J>>, <<$K>>, <<$L>>, <<$M>>, <<$N>>, <<$O>>, <<$P>>, <<$Q>>, <<$R>>,
-		<<$S>>, <<$T>>, <<$U>>, <<$V>>, <<$W>>, <<$X>>, <<$Y>>, <<$Z>>,
-		<<$\r>>, <<$\n>>, <<$\0>>
-	],
-	case binary:match(Name, Pattern) of
-		nomatch ->
-			case validate_header(Value) of
-				ok -> regular_headers(Tail, Type);
-				error -> {error, invalid_header_value}
-			end;
-		_ -> {error, invalid_header_name}
+	try validate_token_lowercase(Name) of
+		ok ->
+			try validate_field_value(Value) of
+				ok -> regular_headers(Tail, Type)
+			catch _:_ ->
+				{error, invalid_header_value}
+			end
+	catch _:_ ->
+		{error, invalid_header_name}
 	end;
 regular_headers([], _) ->
 	ok.
 
-%% Reject CR, LF and NUL early.
-validate_header(Value) ->
-	case binary:match(Value, [<<$\r>>, <<$\n>>, <<$\0>>]) of
-		nomatch -> ok;
-		_ -> error
+%% Host must match :authority. Without :authority there must
+%% be one host. (RFC9113 8.3.1, RFC9114 4.3.1, RFC9110 5.3)
+check_host_authority(Headers, #{authority := Authority}) ->
+	case [Value || {<<"host">>, Value} <- Headers] of
+		[] ->
+			ok;
+		[Authority] ->
+			ok;
+		[_] ->
+			{error, host_authority_mismatch};
+		_ ->
+			{error, multiple_host_headers}
+	end;
+check_host_authority(Headers, _) ->
+	case [Value || {<<"host">>, Value} <- Headers] of
+		[_] ->
+			ok;
+		[] ->
+			{error, missing_host_header};
+		_ ->
+			{error, multiple_host_headers}
 	end.
 
-%% Reject CR, LF, NUL and # early.
-validate_path(Value) ->
-	case binary:match(Value, [<<$\r>>, <<$\n>>, <<$\0>>, <<$\#>>]) of
-		nomatch -> ok;
-		_ -> error
-	end.
+-ifdef(TEST).
+process_headers_name_test() ->
+	Name = <<"!#$%&'*+-.^_`|~09az">>,
+	{headers, [{Name, <<"v">>}], #{method := <<"GET">>}, 0} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"http">>},
+		{<<":authority">>, <<"localhost">>},
+		{<<":path">>, <<"/">>},
+		{Name, <<"v">>}
+	], request, undefined, fin, #{}),
+	ok.
+
+process_headers_name_error_test_() ->
+	Names = [
+		<<"a b">>,
+		<<"a\tb">>,
+		<<"a:b">>,
+		<<"a(b)">>,
+		<<$a, 16#7f>>,
+		<<$a, 16#80>>,
+		<<"A">>
+	],
+	[{Name, fun() ->
+		{error, invalid_header_name} = process_headers([
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/">>},
+			{Name, <<"v">>}
+		], request, undefined, fin, #{})
+	end} || Name <- Names].
+
+process_headers_value_test_() ->
+	Good = [
+		<<>>,
+		<<"a">>,
+		<<"!">>,
+		<<"~">>,
+		<<"text/html; charset=utf-8">>,
+		<<"a b">>,
+		<<"a  b">>,
+		<<"a\tb">>,
+		<<"a\t\tb">>,
+		<<$a, 16#80>>,
+		<<16#80>>,
+		<<16#ff>>,
+		<<$a, 16#80, $b>>
+	],
+	[{Value, fun() ->
+		{headers, [{<<"accept">>, Value}], #{method := <<"GET">>}, 0}
+			= process_headers([
+				{<<":method">>, <<"GET">>},
+				{<<":scheme">>, <<"http">>},
+				{<<":authority">>, <<"localhost">>},
+				{<<":path">>, <<"/">>},
+				{<<"accept">>, Value}
+			], request, undefined, fin, #{})
+	end} || Value <- Good].
+
+process_headers_value_error_test_() ->
+	Bad = [
+		<<" ">>,
+		<<$\t>>,
+		<<" a">>,
+		<<$\t, $a>>,
+		<<"a ">>,
+		<<$a, $\t>>,
+		<<" a ">>,
+		<<0>>,
+		<<$\n>>,
+		<<$\r>>,
+		<<$a, 0>>,
+		<<$a, $\n>>,
+		<<$a, $\r>>,
+		<<127>>,
+		<<$a, 127>>,
+		<<1>>,
+		<<31>>,
+		<<$a, 8>>,
+		<<$a, 11>>,
+		<<$a, 12>>
+	],
+	[{Value, fun() ->
+		{error, invalid_header_value} = process_headers([
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/">>},
+			{<<"accept">>, Value}
+		], request, undefined, fin, #{})
+	end} || Value <- Bad].
+
+%% Not a binary: binary:last/1 raises badarg.
+process_headers_value_not_binary_test() ->
+	{error, invalid_header_value} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"http">>},
+		{<<":path">>, <<"/">>},
+		{<<"accept">>, <<$a, 1:4>>}
+	], request, undefined, fin, #{}),
+	ok.
+
+process_headers_authority_test() ->
+	{headers, [], #{authority := <<"example.com">>}, 0} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<"example.com">>},
+		{<<":path">>, <<"/">>}
+	], request, undefined, fin, #{}),
+	{headers, [], #{authority := <<"example.com:443">>}, 0} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<"example.com:443">>},
+		{<<":path">>, <<"/">>}
+	], request, undefined, fin, #{}),
+	ok.
+
+process_headers_host_authority_test() ->
+	Headers = [{<<"host">>, <<"example.com">>}],
+	{headers, Headers, #{authority := <<"example.com">>}, 0} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<"example.com">>},
+		{<<":path">>, <<"/">>}
+		|Headers
+	], request, undefined, fin, #{}),
+	{headers, Headers, #{path := <<"/">>}, 0} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":path">>, <<"/">>}
+		|Headers
+	], request, undefined, fin, #{}),
+	{headers, [{<<"host">>, <<>>}], #{authority := <<>>}, 0} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<>>},
+		{<<":path">>, <<"/">>},
+		{<<"host">>, <<>>}
+	], request, undefined, fin, #{}),
+	{push_promise, Headers, #{authority := <<"example.com">>}} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<"example.com">>},
+		{<<":path">>, <<"/">>}
+		|Headers
+	], push_promise, undefined, fin, #{}),
+	{headers, [{<<"host">>, <<"other.example">>}], #{status := 200}, 0} = process_headers([
+		{<<":status">>, <<"200">>},
+		{<<"host">>, <<"other.example">>}
+	], response, <<"GET">>, fin, #{}),
+	ok.
+
+process_headers_host_authority_error_test_() ->
+	Request = [
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":path">>, <<"/">>}
+	],
+	Tests = [
+		{mismatch, request,
+			[{<<":authority">>, <<"example.com">>}|Request]
+				++ [{<<"host">>, <<"other.example">>}],
+			host_authority_mismatch},
+		{case_difference, request,
+			[{<<":authority">>, <<"example.com">>}|Request]
+				++ [{<<"host">>, <<"Example.com">>}],
+			host_authority_mismatch},
+		{explicit_port, request,
+			[{<<":authority">>, <<"example.com:443">>}|Request]
+				++ [{<<"host">>, <<"example.com">>}],
+			host_authority_mismatch},
+		{two_hosts, request,
+			[{<<":authority">>, <<"example.com">>}|Request] ++ [
+				{<<"host">>, <<"example.com">>},
+				{<<"host">>, <<"example.com">>}
+			], multiple_host_headers},
+		{two_hosts_no_authority, request, Request ++ [
+			{<<"host">>, <<"example.com">>},
+			{<<"host">>, <<"other.example">>}
+		], multiple_host_headers},
+		{missing, request, Request, missing_host_header},
+		{push_mismatch, push_promise,
+			[{<<":authority">>, <<"example.com">>}|Request]
+				++ [{<<"host">>, <<"other.example">>}],
+			host_authority_mismatch}
+	],
+	[{atom_to_list(Name), fun() ->
+		{error, Reason} = process_headers(Headers, Type, undefined, fin, #{})
+	end} || {Name, Type, Headers, Reason} <- Tests].
+
+process_headers_authority_error_test_() ->
+	Authorities = [
+		<<" example.com">>,
+		<<"example.com ">>,
+		<<"example.com\t">>
+	],
+	[{Authority, fun() ->
+		{error, invalid_pseudo_header} = process_headers([
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"https">>},
+			{<<":authority">>, Authority},
+			{<<":path">>, <<"/">>}
+		], request, undefined, fin, #{})
+	end} || Authority <- Authorities].
+
+%% Not a binary: binary:last/1 raises badarg.
+process_headers_authority_not_binary_test() ->
+	{error, invalid_pseudo_header} = process_headers([
+		{<<":method">>, <<"GET">>},
+		{<<":scheme">>, <<"https">>},
+		{<<":authority">>, <<$a, 1:4>>},
+		{<<":path">>, <<"/">>}
+	], request, undefined, fin, #{}),
+	ok.
+
+process_headers_path_test_() ->
+	Reqs = [
+		{<<"/">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/">>}
+		]},
+		{<<"//x">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"//x">>}
+		]},
+		{<<"/foo:bar">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/foo:bar">>}
+		]},
+		{<<"/foo@bar">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/foo@bar">>}
+		]},
+		{<<"/foo*">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/foo*">>}
+		]},
+		{<<"/foo(bar)">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/foo(bar)">>}
+		]},
+		{<<"/%2f">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/%2f">>}
+		]},
+		{<<"/%2F">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/%2F">>}
+		]},
+		%% WHATWG leaves these raw. % that is not two hex digits stays.
+		{<<"/foo[]">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/foo[]">>}
+		]},
+		{<<"/a|b">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/a|b">>}
+		]},
+		{<<"/%">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/%">>}
+		]},
+		{<<"/%2">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/%2">>}
+		]},
+		{<<"/%GG">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/%GG">>}
+		]},
+		{<<"/?a[]=1">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a[]=1">>}
+		]},
+		{<<"/?q=100%">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?q=100%">>}
+		]},
+		{<<"/?a^b">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a^b">>}
+		]},
+		{<<"/?a`b">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a`b">>}
+		]},
+		{<<"/?{x}">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?{x}">>}
+		]},
+		{<<"/?a\\b">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a\\b">>}
+		]},
+		{<<"/?a|b">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a|b">>}
+		]},
+		{<<"/?">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?">>}
+		]},
+		{<<"/?a?b">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a?b">>}
+		]},
+		{<<"/?a/b">>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a/b">>}
+		]},
+		{<<"*">>, [
+			{<<":method">>, <<"OPTIONS">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"*">>}
+		]},
+		{<<"*">>, [
+			{<<":method">>, <<"OPTIONS">>},
+			{<<":scheme">>, <<"https">>},
+			{<<":path">>, <<"*">>}
+		]},
+		{<<"*">>, [
+			{<<":method">>, <<"OPTIONS">>},
+			{<<":scheme">>, <<"HTTP">>},
+			{<<":path">>, <<"*">>}
+		]},
+		{<<"*">>, [
+			{<<":method">>, <<"OPTIONS">>},
+			{<<":scheme">>, <<"ftp">>},
+			{<<":path">>, <<"*">>}
+		]},
+		{<<>>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"ftp">>},
+			{<<":path">>, <<>>}
+		]},
+		{<<>>, [
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"FTP">>},
+			{<<":path">>, <<>>}
+		]},
+		%% :path may precede :method and :scheme.
+		{<<"*">>, [
+			{<<":path">>, <<"*">>},
+			{<<":method">>, <<"OPTIONS">>},
+			{<<":scheme">>, <<"http">>}
+		]}
+	],
+	[{iolist_to_binary(io_lib:format("~0p ~0p", [Path, Headers])), fun() ->
+		{headers, [], #{path := Path}, _}
+			= process_headers([{<<":authority">>, <<"localhost">>}|Headers],
+				request, undefined, fin, #{})
+	end} || {Path, Headers} <- Reqs].
+
+process_headers_path_error_test_() ->
+	Reqs = [
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<>>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"https">>},
+			{<<":path">>, <<>>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"HTTP">>},
+			{<<":path">>, <<>>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"*">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"https">>},
+			{<<":path">>, <<"*">>}
+		],
+		[
+			{<<":method">>, <<"options">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"*">>}
+		],
+		[
+			{<<":method">>, <<"OPTIONS">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"*?">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"ftp">>},
+			{<<":path">>, <<"foo">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/foo bar">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/foo\tbar">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/a\\b">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/a^b">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/a`b">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/{x}">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a b">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a<b>">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a>b">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/?a\"b">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/a", 127>>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/a", 128>>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/foo#bar">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/a\r">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/a\n">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"http">>},
+			{<<":path">>, <<"/a\0">>}
+		],
+		[
+			{<<":method">>, <<"GET">>},
+			{<<":scheme">>, <<"ftp">>},
+			{<<":path">>, <<"/a b">>}
+		]
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [Headers])), fun() ->
+		{error, invalid_pseudo_header} = process_headers(Headers,
+			request, undefined, fin, #{})
+	end} || Headers <- Reqs].
+
+process_headers_response_value_test() ->
+	{headers, [{<<"server">>, <<"Erlang">>}], #{status := 200}, 0}
+		= process_headers([
+			{<<":status">>, <<"200">>},
+			{<<"server">>, <<"Erlang">>}
+		], response, <<"GET">>, fin, #{}),
+	{error, invalid_header_value} = process_headers([
+		{<<":status">>, <<"200">>},
+		{<<"server">>, <<"a", 127>>}
+	], response, <<"GET">>, fin, #{}),
+	ok.
+
+process_headers_trailers_value_test() ->
+	{trailers, [{<<"x">>, <<"a b">>}]} = process_headers([
+		{<<"x">>, <<"a b">>}
+	], trailers, <<"GET">>, fin, #{}),
+	{error, invalid_header_value} = process_headers([
+		{<<"x">>, <<" a">>}
+	], trailers, <<"GET">>, fin, #{}),
+	ok.
+-endif.
 
 request_expected_size(Headers, IsFin, PseudoHeaders) ->
 	case [CL || {<<"content-length">>, CL} <- Headers] of
@@ -441,6 +1018,81 @@ parse_fullpath_test() ->
 
 %% Validation functions.
 
+%% absolute-path [ "?" query ]. (RFC9110 4.1)
+%% A % that is not two hex digits stays as an octet. WHATWG leaves it raw.
+-spec ensure_absolute_path(binary()) -> binary().
+
+ensure_absolute_path(Path) ->
+	ok = validate_absolute_path(Path),
+	Path.
+
+validate_absolute_path(<<$/, Rest/bits>>) ->
+	validate_absolute_path1(Rest).
+
+validate_absolute_path1(<<$?, Rest/bits>>) ->
+	validate_query(Rest);
+validate_absolute_path1(<<C, Rest/bits>>) when ?IS_PCHAR(C); C =:= $/ ->
+	validate_absolute_path1(Rest);
+validate_absolute_path1(<<>>) ->
+	ok.
+
+validate_query(<<C, Rest/bits>>) when ?IS_QUERY(C) ->
+	validate_query(Rest);
+validate_query(<<>>) ->
+	ok.
+
+-ifdef(TEST).
+ensure_absolute_path_test_() ->
+	Paths = [
+		<<"/">>, <<"//x">>, <<"/a/../b">>, <<"/.">>,
+		<<"/foo:bar">>, <<"/foo@bar">>, <<"/foo*">>, <<"/foo(bar)">>,
+		<<"/%2f">>, <<"/%2F">>,
+		<<"/foo[]">>, <<"/a|b">>, <<"/%">>, <<"/%2">>, <<"/%GG">>,
+		<<"/?a[]=1">>, <<"/?q=100%">>, <<"/?a^b">>, <<"/?a`b">>,
+		<<"/?{x}">>, <<"/?a\\b">>, <<"/?a|b">>,
+		<<"/?">>, <<"/?a?b">>, <<"/?a/b">>
+	],
+	[{Path, fun() -> Path = ensure_absolute_path(Path) end} || Path <- Paths].
+
+ensure_absolute_path_error_test_() ->
+	Paths = [
+		<<>>, <<"*">>, <<"*?">>, <<"foo">>,
+		<<"/foo bar">>, <<"/foo\tbar">>,
+		<<"/a\\b">>, <<"/a^b">>, <<"/a`b">>, <<"/{x}">>,
+		<<"/?a b">>, <<"/?a<b>">>, <<"/?a>b">>, <<"/?a\"b">>,
+		<<"/a", 127>>, <<"/a", 128>>,
+		<<"/foo#bar">>, <<"/a\r">>, <<"/a\n">>, <<"/a\0">>,
+		undefined
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [Path])),
+		fun() -> ?assertError(_, ensure_absolute_path(Path)) end} || Path <- Paths].
+-endif.
+
+%% Empty, or field-content. (RFC9110 5.5)
+%% Must not start or end with SP or HTAB.
+-spec ensure_field_value(binary()) -> binary().
+
+ensure_field_value(Value) ->
+	ok = validate_field_value(Value),
+	Value.
+
+validate_field_value(Value) ->
+	ok = validate_field_value_ends(Value),
+	validate_field_chars(Value).
+
+validate_field_value_ends(<<>>) ->
+	ok;
+validate_field_value_ends(<<C, _/bits>> = Value) when C =/= $\s, C =/= $\t ->
+	ok = validate_field_value_last(binary:last(Value)).
+
+validate_field_value_last(C) when C =/= $\s, C =/= $\t ->
+	ok.
+
+validate_field_chars(<<C, R/bits>>) when ?IS_VCHAR_OBS(C) ->
+	validate_field_chars(R);
+validate_field_chars(<<>>) ->
+	ok.
+
 -spec ensure_scheme(binary()) -> binary().
 
 ensure_scheme(Scheme) ->
@@ -513,7 +1165,48 @@ validate_token(Token) when Token =/= <<>> ->
 validate_token1(<<C,R/bits>>) when ?IS_TOKEN(C) -> validate_token1(R);
 validate_token1(<<>>) -> ok.
 
+-spec ensure_token_lowercase(binary()) -> binary().
+
+ensure_token_lowercase(Token) ->
+	ok = validate_token_lowercase(Token),
+	Token.
+
+validate_token_lowercase(Token) when Token =/= <<>> ->
+	validate_token_lowercase1(Token).
+
+validate_token_lowercase1(<<C, R/bits>>) when ?IS_LTOKEN(C) ->
+	validate_token_lowercase1(R);
+validate_token_lowercase1(<<>>) ->
+	ok.
+
 -ifdef(TEST).
+
+ensure_field_value_test_() ->
+	Tests = [
+		{<<>>, <<>>},
+		{<<"a">>, <<"a">>},
+		{<<"a b">>, <<"a b">>},
+		{<<"a\tb">>, <<"a\tb">>},
+		{<<128>>, <<128>>},
+		{<<255>>, <<255>>},
+		{<< <<$a>> || _ <- lists:seq(1, 1024) >>,
+			<< <<$a>> || _ <- lists:seq(1, 1024) >>}
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [V])),
+		fun() -> Expected = ensure_field_value(V) end} || {V, Expected} <- Tests].
+
+ensure_field_value_error_test_() ->
+	Tests = [
+		<<" ">>, <<"\t">>,
+		<<" a">>, <<"a ">>, <<"\ta">>, <<"a\t">>, <<" a ">>,
+		<<"a", 0>>, <<"a\r">>, <<"a\n">>,
+		<<31>>, <<127>>,
+		["a", <<" b">>],
+		undefined, 256
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [V])),
+		fun() -> ?assertError(_, ensure_field_value(V)) end}
+			|| V <- Tests].
 
 ensure_token_test_() ->
 	Tests = [
@@ -548,5 +1241,25 @@ ensure_token_error_test_() ->
 	],
 	[{iolist_to_binary(io_lib:format("~0p", [V])),
 		fun() -> ?assertError(_, ensure_token(V)) end} || V <- Tests].
+
+ensure_token_lowercase_test_() ->
+	Tests = [
+		<<$a>>, <<$0>>, <<"!">>,
+		<<"foo-bar">>,
+		<<"!#$%&'*+-.^_`|~09az">>
+	],
+	[{V, fun() -> V = ensure_token_lowercase(V) end} || V <- Tests].
+
+ensure_token_lowercase_error_test_() ->
+	Tests = [
+		<<>>,
+		<<"A">>, <<"GET">>,
+		<<" ">>, <<":">>, <<$\r>>, <<$\n>>, <<0>>,
+		<<16#7f>>,
+		undefined
+	],
+	[{iolist_to_binary(io_lib:format("~0p", [V])),
+		fun() -> ?assertError(_, ensure_token_lowercase(V)) end}
+			|| V <- Tests].
 
 -endif.

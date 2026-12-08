@@ -8,6 +8,9 @@ defmodule GRPC.Channel do
   ## Fields
 
     * `:host` - server's host to connect
+    * `:hostname` - the name the target resolved from, when `host` is an
+      address the resolver picked (e.g. a `dns://` target that resolved to an
+      IP). Used for TLS SNI and certificate hostname verification.
     * `:port` - server's port to connect
     * `:scheme` - scheme of connection, like `http`
     * `:cred` - credentials used for authentication
@@ -16,21 +19,8 @@ defmodule GRPC.Channel do
     * `:adapter_payload` - payload the adapter uses
   """
 
-  @type t :: %__MODULE__{
-          host: String.t(),
-          port: non_neg_integer(),
-          scheme: String.t(),
-          cred: GRPC.Credential.t(),
-          ref: reference() | nil,
-          adapter: atom(),
-          adapter_payload: any(),
-          codec: module(),
-          interceptors: [],
-          compressor: module(),
-          accepted_compressors: [module()],
-          headers: list()
-        }
   defstruct host: nil,
+            hostname: nil,
             port: nil,
             scheme: nil,
             cred: nil,
@@ -41,5 +31,6 @@ defmodule GRPC.Channel do
             interceptors: [],
             compressor: nil,
             accepted_compressors: [],
-            headers: []
+            headers: [],
+            pool: nil
 end

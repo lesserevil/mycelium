@@ -132,7 +132,9 @@ defmodule Mycelium.Service.Manage do
 
   # -- result → HTTP mapping ---------------------------------------------------
 
-  defp respond({:ok, body}, conn, opts \\ []) do
+  defp respond(result, conn, opts \\ [])
+
+  defp respond({:ok, body}, conn, opts) do
     created_key = Keyword.get(opts, :created)
 
     status =

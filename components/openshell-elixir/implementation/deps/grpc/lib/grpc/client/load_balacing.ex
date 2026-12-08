@@ -1,12 +1,20 @@
 defmodule GRPC.Client.LoadBalancing do
-  @moduledoc """
-  Load balancing behaviour for gRPC clients.
+  @moduledoc "Load balancing behaviour for gRPC clients."
 
-  This module defines the behaviour that load balancing strategies must implement.
-  """
   @callback init(opts :: keyword()) :: {:ok, state :: any()} | {:error, reason :: any()}
 
   @callback pick(state :: any()) ::
-              {:ok, {host :: String.t(), port :: non_neg_integer()}, new_state :: any()}
-              | {:error, reason :: any()}
+              {:ok, struct(), new_state :: any()} | {:error, reason :: any()}
+
+  @callback update(state :: any(), new_channels :: [struct()]) ::
+              {:ok, new_state :: any()} | {:error, reason :: any()}
+
+  @doc """
+  Releases any resources held by the balancer state (e.g. ETS tables).
+
+  Called when a connection replaces its balancer with a different policy.
+  """
+  @callback terminate(state :: any()) :: :ok
+
+  @optional_callbacks terminate: 1
 end

@@ -35,7 +35,90 @@ defmodule GRPC.Stub do
   then use `recv/1` to receive the reply. And if the reply is streaming, `recv/1`
   returns a `Stream`.
 
-  You can refer to `call/6` for doc of your RPC functions.
+  See "Generated functions" below for the functions and options of each RPC kind.
+
+  ## Generated functions
+
+  `use GRPC.Stub` defines one function per RPC. The function name is the RPC name in
+  snake case (`SayHello` becomes `say_hello`). Each one has a `@doc` built from the
+  RPC, so the docs of your stub module name the request and reply types and the
+  streaming kind of every RPC.
+
+  The shape of the function depends on the RPC kind. `opts` is a keyword list, and
+  defaults to `[]`.
+
+  ### Unary: `rpc :SayHello, Request, Reply`
+
+  `say_hello(channel, request, opts \\\\ [])` sends one request and waits for one reply.
+
+      {:ok, reply} = Greeter.Stub.say_hello(channel, request)
+
+      # With :return_headers
+      {:ok, reply, %{headers: headers, trailers: trailers}} =
+        Greeter.Stub.say_hello(channel, request, return_headers: true)
+
+  On failure it returns `{:error, %GRPC.RPCError{}}`.
+
+  ### Server streaming: `rpc :ListReplies, Request, stream(Reply)`
+
+  `list_replies(channel, request, opts \\\\ [])` sends one request. The reply is an
+  `Enumerable` of `{:ok, reply}` or `{:error, error}` items.
+
+      {:ok, replies} = Greeter.Stub.list_replies(channel, request)
+      Enum.each(replies, fn {:ok, reply} -> IO.inspect(reply) end)
+
+  With `return_headers: true` the call returns `{:ok, replies, %{headers: headers}}`,
+  and the last item of `replies` is `{:trailers, trailers}`.
+
+  ### Client streaming: `rpc :Collect, stream(Request), Reply`
+
+  `collect(channel, opts \\\\ [])` takes no request. It returns a `GRPC.Client.Stream`.
+  Send requests with `send_request/3`, end the stream, then read the single reply
+  with `recv/2`.
+
+      stream = Greeter.Stub.collect(channel)
+      stream = GRPC.Stub.send_request(stream, request)
+      stream = GRPC.Stub.send_request(stream, request, end_stream: true)
+      {:ok, reply} = GRPC.Stub.recv(stream)
+
+  Instead of `end_stream: true`, call `end_stream/1` after the last request. If
+  no connection is available, the function raises `GRPC.RPCError`.
+
+  ### Bidirectional streaming: `rpc :Chat, stream(Request), stream(Reply)`
+
+  `chat(channel, opts \\\\ [])` returns a `GRPC.Client.Stream`, like client streaming.
+  `recv/2` returns an `Enumerable` of `{:ok, reply}` or `{:error, error}` items.
+
+      stream = Greeter.Stub.chat(channel)
+      stream = GRPC.Stub.send_request(stream, request, end_stream: true)
+      {:ok, replies} = GRPC.Stub.recv(stream)
+      Enum.each(replies, fn {:ok, reply} -> IO.inspect(reply) end)
+
+  ### Call options
+
+  Every generated function takes these options. For streaming requests, pass them
+  to the generated function; `recv/2` also accepts `:timeout`, `:deadline` and
+  `:return_headers`.
+
+    * `:timeout` - request timeout in milliseconds. The default is 10 seconds for
+      unary calls and `:infinity` when the request or the reply is streaming.
+    * `:deadline` - an absolute time (a `DateTime`). It overrides `:timeout`.
+    * `:metadata` - a map of custom request metadata.
+    * `:return_headers` - when `true`, the result carries the response headers and
+      trailers, as shown above. Default is `false`.
+    * `:compressor` - the compressor for this call. It overrides the one set in `connect/2`.
+    * `:accepted_compressors` - the compressors you accept in the reply, as a list.
+    * `:codec` - the codec for this call. It overrides the one set in `connect/2`.
+
+  Any other option raises `ArgumentError`.
+
+  ### Name collisions
+
+  If two RPC names give the same snake case name (`ProcessData` and `process_data`),
+  no function is generated for either, and compiling warns about it (silence it with
+  `warn_on_collision: false`). Call them with `call/3` or `call/4` and the RPC name:
+
+      Greeter.Stub.call(:ProcessData, channel, request, opts)
   """
   require Logger
 
@@ -46,27 +129,47 @@ defmodule GRPC.Stub do
 
   @canceled_error GRPC.RPCError.exception(GRPC.Status.cancelled(), "The operation was cancelled")
 
-  @type receive_data_return ::
-          {:ok, struct()}
-          | {:ok, struct(), map()}
-          | {:ok, Enumerable.t()}
-          | {:ok, Enumerable.t(), map()}
-
-  @type rpc_return ::
-          GRPC.Client.Stream.t()
-          | {:error, GRPC.RPCError.t()}
-          | receive_data_return
-
   defmacro __using__(opts) do
-    opts = Keyword.validate!(opts, [:service])
+    opts = Keyword.validate!(opts, [:service, warn_on_collision: true])
 
     quote bind_quoted: [opts: opts] do
       service_mod = opts[:service]
       service_name = service_mod.__meta__(:name)
+      collision_map = service_mod.__rpc_name_collisions__()
+      warn_on_collision = Keyword.get(opts, :warn_on_collision, true)
 
-      Enum.each(service_mod.__rpc_calls__(), fn {name, {_, req_stream}, {_, res_stream}, _options} =
-                                                  rpc ->
-        func_name = name |> to_string |> Macro.underscore()
+      # Emit warnings for collisions (unless disabled)
+      if map_size(collision_map) > 0 and warn_on_collision do
+        collision_details =
+          collision_map
+          |> Enum.map(fn {underscored, originals} ->
+            names = Enum.map_join(originals, ", ", &":#{&1}")
+            "  - #{names} → #{underscored}/N"
+          end)
+          |> Enum.join("\n")
+
+        IO.warn("""
+        RPC name collision detected in service #{service_name}.
+        The following RPC names collide when converted to snake_case:
+        #{collision_details}
+
+        Conflicting RPC functions will not be generated. Instead, use the general
+        `call/3` or `call/4` function with the original RPC name as the first argument.
+
+        Example:
+
+            YourStub.call(:OriginalRpcName, channel, request, opts)
+            YourStub.call(:original_rpc_name, channel, request, opts)
+
+        See also: https://protobuf.dev/programming-guides/style/
+        """)
+      end
+
+      # Define call/3 clauses for client streaming RPCs (no defaults to avoid conflicts)
+      streaming_rpcs =
+        Enum.filter(service_mod.__rpc_calls__(), fn {_, {_, req_stream}, _, _} -> req_stream end)
+
+      Enum.each(streaming_rpcs, fn {name, {_, _req_stream}, {_, res_stream}, _options} = rpc ->
         path = "/#{service_name}/#{name}"
         grpc_type = GRPC.Service.grpc_type(rpc)
 
@@ -75,33 +178,176 @@ defmodule GRPC.Stub do
           method_name: to_string(name),
           grpc_type: grpc_type,
           path: path,
-          rpc: put_elem(rpc, 0, func_name),
+          rpc: rpc,
           server_stream: res_stream
         }
 
-        if req_stream do
-          def unquote(String.to_atom(func_name))(%GRPC.Channel{} = channel, opts \\ []) do
-            GRPC.Stub.call(
-              unquote(service_mod),
-              unquote(Macro.escape(rpc)),
-              %{unquote(Macro.escape(stream)) | channel: channel},
-              nil,
-              opts
-            )
-          end
-        else
-          def unquote(String.to_atom(func_name))(%GRPC.Channel{} = channel, request, opts \\ []) do
-            GRPC.Stub.call(
-              unquote(service_mod),
-              unquote(Macro.escape(rpc)),
-              %{unquote(Macro.escape(stream)) | channel: channel},
-              request,
-              opts
-            )
+        def call(unquote(name), %GRPC.Channel{} = channel, opts) when is_list(opts) do
+          GRPC.Stub.call(
+            unquote(service_mod),
+            unquote(Macro.escape(rpc)),
+            %{unquote(Macro.escape(stream)) | channel: channel},
+            nil,
+            opts
+          )
+        end
+      end)
+
+      # Define call/4 clauses for unary RPCs (no defaults to avoid conflicts)
+      unary_rpcs =
+        Enum.filter(service_mod.__rpc_calls__(), fn {_, {_, req_stream}, _, _} -> !req_stream end)
+
+      Enum.each(unary_rpcs, fn {name, {_, _req_stream}, {_, res_stream}, _options} = rpc ->
+        path = "/#{service_name}/#{name}"
+        grpc_type = GRPC.Service.grpc_type(rpc)
+
+        stream = %GRPC.Client.Stream{
+          service_name: service_name,
+          method_name: to_string(name),
+          grpc_type: grpc_type,
+          path: path,
+          rpc: rpc,
+          server_stream: res_stream
+        }
+
+        def call(unquote(name), %GRPC.Channel{} = channel, request, opts) when is_list(opts) do
+          GRPC.Stub.call(
+            unquote(service_mod),
+            unquote(Macro.escape(rpc)),
+            %{unquote(Macro.escape(stream)) | channel: channel},
+            request,
+            opts
+          )
+        end
+      end)
+
+      # Define convenience functions for non-colliding RPCs
+      Enum.each(service_mod.__rpc_calls__(), fn {name, {_, req_stream}, _, options} = rpc ->
+        has_collision = Map.get(options, :__name_collision__, false)
+
+        unless has_collision do
+          func_name = name |> to_string |> Macro.underscore() |> String.to_atom()
+          doc = GRPC.Stub.__rpc_doc__(rpc, service_name, __MODULE__, func_name)
+
+          @doc doc
+          if req_stream do
+            def unquote(func_name)(%GRPC.Channel{} = channel, opts \\ []) do
+              call(unquote(name), channel, opts)
+            end
+          else
+            def unquote(func_name)(%GRPC.Channel{} = channel, request, opts \\ []) do
+              call(unquote(name), channel, request, opts)
+            end
           end
         end
       end)
+
+      # Catch-all for unknown RPC names
+      def call(rpc_name, %GRPC.Channel{} = _channel, _opts_or_request, _opts)
+          when is_atom(rpc_name) do
+        {:error,
+         GRPC.RPCError.exception(
+           GRPC.Status.unimplemented(),
+           "RPC #{rpc_name} not found in service #{unquote(service_name)}"
+         )}
+      end
     end
+  end
+
+  # Builds the @doc of the function generated for `rpc`. Called from `__using__/1`.
+  @doc false
+  def __rpc_doc__({name, {req, _}, {res, _}, _} = rpc, service_name, stub_mod, func_name) do
+    path = "/#{service_name}/#{name}"
+    stub = inspect(stub_mod)
+    req_name = inspect(req)
+    res_name = inspect(res)
+
+    {kind, signature, details} =
+      case GRPC.Service.grpc_type(rpc) do
+        :unary ->
+          {"unary", "#{func_name}(channel, request, opts \\\\ [])",
+           """
+           Sends one `#{req_name}` and returns one `#{res_name}`.
+
+           ## Returns
+
+             * `{:ok, reply}`, where `reply` is a `#{res_name}`
+             * `{:ok, reply, %{headers: headers, trailers: trailers}}` with `return_headers: true`
+             * `{:error, %GRPC.RPCError{}}`
+
+           ## Example
+
+               {:ok, reply} = #{stub}.#{func_name}(channel, request)
+           """}
+
+        :server_stream ->
+          {"server streaming", "#{func_name}(channel, request, opts \\\\ [])",
+           """
+           Sends one `#{req_name}` and returns a stream of `#{res_name}`.
+
+           ## Returns
+
+             * `{:ok, replies}`, where `replies` is an `Enumerable` of
+               `{:ok, #{res_name}}` or `{:error, error}` items
+             * `{:ok, replies, %{headers: headers}}` with `return_headers: true`. The
+               last item of `replies` is then `{:trailers, trailers}`.
+             * `{:error, %GRPC.RPCError{}}`
+
+           ## Example
+
+               {:ok, replies} = #{stub}.#{func_name}(channel, request)
+               Enum.each(replies, fn {:ok, reply} -> IO.inspect(reply) end)
+           """}
+
+        :client_stream ->
+          {"client streaming", "#{func_name}(channel, opts \\\\ [])",
+           """
+           Opens a stream for `#{req_name}` requests and returns a `GRPC.Client.Stream`.
+           It takes no request. Send each one with `GRPC.Stub.send_request/3`, end the
+           stream with `end_stream: true` on the last one or with `GRPC.Stub.end_stream/1`,
+           then call `GRPC.Stub.recv/2` to get the single `#{res_name}` reply as `{:ok, reply}`.
+
+           Raises `GRPC.RPCError` if no connection is available.
+
+           ## Example
+
+               stream = #{stub}.#{func_name}(channel)
+               stream = GRPC.Stub.send_request(stream, request)
+               stream = GRPC.Stub.send_request(stream, request, end_stream: true)
+               {:ok, reply} = GRPC.Stub.recv(stream)
+           """}
+
+        :bidirectional_stream ->
+          {"bidirectional streaming", "#{func_name}(channel, opts \\\\ [])",
+           """
+           Opens a stream for `#{req_name}` requests and returns a `GRPC.Client.Stream`.
+           It takes no request. Send each one with `GRPC.Stub.send_request/3`, end the
+           stream with `end_stream: true` on the last one or with `GRPC.Stub.end_stream/1`,
+           then call `GRPC.Stub.recv/2`. It returns `{:ok, replies}`, an `Enumerable` of
+           `{:ok, #{res_name}}` or `{:error, error}` items.
+
+           Raises `GRPC.RPCError` if no connection is available.
+
+           ## Example
+
+               stream = #{stub}.#{func_name}(channel)
+               stream = GRPC.Stub.send_request(stream, request, end_stream: true)
+               {:ok, replies} = GRPC.Stub.recv(stream)
+               Enum.each(replies, fn {:ok, reply} -> IO.inspect(reply) end)
+           """}
+      end
+
+    """
+    Calls the `#{name}` RPC (`#{path}`, #{kind}): `#{req_name}` to `#{res_name}`.
+
+        #{signature}
+
+    #{details}
+    ## Options
+
+    `:timeout`, `:deadline`, `:metadata`, `:return_headers`, `:compressor`,
+    `:accepted_compressors` and `:codec`. See "Generated functions" in `GRPC.Stub`.
+    """
   end
 
   @doc """
@@ -139,6 +385,21 @@ defmodule GRPC.Stub do
       without `:accepted_compressors`.
     * `:accepted_compressors` - tell servers accepted compressors, this can be used without `:compressor`
     * `:headers` - headers to attach to each request
+    * `:lb_policy` - load-balancing policy (`:pick_first`, `:round_robin`)
+    * `:name` - a stable identity for the connection; connecting again with
+      the same name reuses the running connection
+    * `:pool` - connection pool options (map):
+      * `:size` - number of persistent connections (default: `1`)
+      * `:max_overflow` - max extra connections when pool is saturated; `nil` for no limit (default: `0`)
+      * `:max_streams` - max concurrent streams per connection; `nil` for no client-side limit (default: `nil`)
+      * `:health_check_enabled` - send periodic gRPC health-check pings (default: `false`)
+
+    The pool can be disabled entirely by setting `config :grpc, pool_enabled: false` in your
+    application config, which restores the pre-pool behaviour (single direct connection per `connect/2` call).
+
+  For long-running clients, prefer declaring the connection in your
+  supervision tree with `GRPC.Client.Connection` instead of calling
+  `connect/2` at runtime.
 
   ## Examples
 
@@ -164,17 +425,11 @@ defmodule GRPC.Stub do
 
   * When using DNS or xDS targets, the connection layer periodically refreshes endpoints.
   """
-  @spec connect(String.t(), keyword()) :: {:ok, Channel.t()} | {:error, any()}
   def connect(addr, opts \\ []) when is_binary(addr) and is_list(opts) do
     Connection.connect(addr, opts)
   end
 
   @deprecated "Use connect/2 instead"
-  @spec connect(
-          String.t() | {:local, String.t()},
-          binary() | non_neg_integer(),
-          keyword()
-        ) :: {:ok, Channel.t()} | {:error, any()}
   def connect(host, port, opts) when is_binary(port) do
     connect(host, String.to_integer(port), opts)
   end
@@ -186,33 +441,12 @@ defmodule GRPC.Stub do
       through the :adapter option for GRPC.Stub.connect/3"
     end
 
-    ip_type =
-      case :inet.parse_address(to_charlist(host)) do
-        {:ok, {_, _, _, _}} -> "ipv4"
-        {:ok, {_, _, _, _, _, _, _, _}} -> "ipv6"
-        {:error, _} -> "ipv4"
-      end
-
-    connect("#{ip_type}:#{host}:#{port}", opts)
-  end
-
-  def retry_timeout(curr) when curr < 11 do
-    timeout =
-      if curr < 11 do
-        :math.pow(1.6, curr - 1) * 1000
-      else
-        120_000
-      end
-
-    jitter = (:rand.uniform_real() - 0.5) / 2.5
-
-    round(timeout + jitter * timeout)
+    connect(GRPC.Client.Connection.EndpointResolver.build_target(host, port), opts)
   end
 
   @doc """
   Disconnects the adapter and frees any resources the adapter is consuming
   """
-  @spec disconnect(Channel.t()) :: {:ok, Channel.t()} | {:error, any()}
   def disconnect(%Channel{} = channel) do
     Connection.disconnect(channel)
   end
@@ -238,27 +472,9 @@ defmodule GRPC.Stub do
   def call(_service_mod, rpc, %{channel: channel} = stream, request, opts) do
     {_, {req_mod, req_stream}, {res_mod, response_stream}, _rpc_options} = rpc
 
-    ch =
-      case Connection.pick_channel(channel, opts) do
-        {:ok, ch} ->
-          if Process.alive?(ch.adapter_payload.conn_pid) do
-            ch
-          else
-            Logger.warning(
-              "The connection process #{inspect(ch.adapter_payload.conn_pid)} is not alive, " <>
-                "please create a new channel via GRPC.Stub.connect/2"
-            )
-
-            channel
-          end
-
-        _ ->
-          # fallback to the channel in the stream
-          channel
-      end
-
-    stream = %{stream | channel: ch, request_mod: req_mod, response_mod: res_mod}
-
+    # Options are validated before the channel is resolved so a configuration
+    # error raises the same ArgumentError whether or not the connection is
+    # healthy, instead of being masked as a retriable UNAVAILABLE.
     opts =
       if req_stream || response_stream do
         parse_req_opts([{:timeout, :infinity} | opts])
@@ -266,30 +482,381 @@ defmodule GRPC.Stub do
         parse_req_opts([{:timeout, @default_timeout} | opts])
       end
 
-    compressor = Keyword.get(opts, :compressor, ch.compressor)
-    accepted_compressors = Keyword.get(opts, :accepted_compressors, ch.accepted_compressors)
-
-    if not is_list(accepted_compressors) do
+    if not is_list(Keyword.get(opts, :accepted_compressors, [])) do
       raise ArgumentError, "accepted_compressors is not a list"
     end
 
-    accepted_compressors =
-      if compressor do
-        Enum.uniq([compressor | accepted_compressors])
-      else
-        accepted_compressors
+    case acquire_channel(channel, opts) do
+      {:error, %GRPC.RPCError{} = error} ->
+        unavailable_result(error, stream, request, req_mod, res_mod, req_stream, opts)
+
+      {:ok, ch, pool_lease} ->
+        compressor = Keyword.get(opts, :compressor, ch.compressor)
+
+        accepted_compressors =
+          Keyword.get(opts, :accepted_compressors, ch.accepted_compressors)
+
+        accepted_compressors =
+          if compressor do
+            Enum.uniq([compressor | accepted_compressors])
+          else
+            accepted_compressors
+          end
+
+        lease_handle =
+          if pool_lease do
+            %{channel: channel, lease: pool_lease, atomics: :atomics.new(1, [])}
+          else
+            nil
+          end
+
+        stream =
+          %{
+            stream
+            | channel: ch,
+              request_mod: req_mod,
+              response_mod: res_mod,
+              server_stream: response_stream,
+              codec: Keyword.get(opts, :codec, ch.codec),
+              compressor: compressor,
+              accepted_compressors: accepted_compressors
+          }
+          |> GRPC.Client.Stream.put_payload(:__pool_lease_handle__, lease_handle)
+
+        if req_stream || response_stream do
+          try do
+            result =
+              GRPC.Client.Telemetry.client_span(stream, request, fn ->
+                do_call(req_stream, stream, request, opts)
+              end)
+
+            case result do
+              %GRPC.Client.Stream{} = res_stream ->
+                GRPC.Client.Stream.put_payload(res_stream, :__pool_lease_handle__, lease_handle)
+
+              {:error, _} ->
+                release_stream_lease(stream)
+                result
+
+              _ ->
+                result
+            end
+          rescue
+            e ->
+              release_stream_lease(stream)
+              reraise e, __STACKTRACE__
+          catch
+            kind, reason ->
+              release_stream_lease(stream)
+              :erlang.raise(kind, reason, __STACKTRACE__)
+          end
+        else
+          try do
+            GRPC.Client.Telemetry.client_span(stream, request, fn ->
+              do_call(req_stream, stream, request, opts)
+            end)
+          after
+            release_stream_lease(stream)
+          end
+        end
+    end
+  end
+
+  defp acquire_channel(%Channel{pool: nil} = channel, opts) do
+    case resolve_channel(channel, opts) do
+      {:ok, ch} -> {:ok, ch, nil}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp acquire_channel(%Channel{pool: pool_ref} = channel, opts) do
+    # Always go through pick_channel so the LB can rotate between address pools
+    actual_pool_ref =
+      case Connection.pick_channel(channel, opts) do
+        {:ok, %Channel{pool: picked_pool_ref}} when is_reference(picked_pool_ref) ->
+          picked_pool_ref
+
+        _ ->
+          pool_ref
       end
+
+    case GRPC.Client.Pool.checkout(actual_pool_ref) do
+      {wrapped, actual_channel, monitor_ref} ->
+        {:ok, actual_channel, {wrapped, actual_pool_ref, monitor_ref}}
+
+      {:error, :no_connection} ->
+        unavailable_error(channel.ref)
+
+      nil ->
+        {:error,
+         GRPC.RPCError.exception(GRPC.Status.resource_exhausted(), "no pool channel available")}
+    end
+  end
+
+  defp release_channel(_channel, nil), do: :ok
+
+  defp release_channel(_channel, {wrapped_channel, pool_ref, monitor_ref}) do
+    GRPC.Client.Pool.checkin(pool_ref, wrapped_channel, monitor_ref)
+  end
+
+  defp release_channel(_channel, {wrapped_channel, pool_ref}) do
+    GRPC.Client.Pool.checkin(pool_ref, wrapped_channel)
+  end
+
+  # Bounded re-picks let rotating policies advance past a dead entry during
+  # the window before the connection process rebalances it away.
+  @resolve_attempts 3
+
+  defp resolve_channel(channel, opts), do: resolve_channel(channel, opts, @resolve_attempts, nil)
+
+  defp resolve_channel(channel, _opts, 0, _last_pid) do
+    Logger.warning(
+      "no live connection process after #{@resolve_attempts} picks for #{inspect(channel.ref)}"
+    )
+
+    fallback_channel(channel)
+  end
+
+  defp resolve_channel(channel, opts, attempts, last_pid) do
+    case Connection.pick_channel(channel, opts) do
+      {:ok, %Channel{adapter_payload: %{conn_pid: pid}} = ch} ->
+        cond do
+          local_process_alive?(pid) ->
+            {:ok, ch}
+
+          # A repeated pick means the policy is not rotating (e.g. PickFirst);
+          # further picks would return the same dead entry.
+          pid == last_pid ->
+            fallback_channel(channel)
+
+          true ->
+            resolve_channel(channel, opts, attempts - 1, pid)
+        end
+
+      {:ok, %Channel{adapter_payload: payload} = ch} when is_map(payload) ->
+        # An adapter that exposes no transport pid cannot be liveness-checked;
+        # treat it as usable, matching channel_alive?/1 on the connection side.
+        {:ok, ch}
+
+      _ ->
+        fallback_channel(channel)
+    end
+  end
+
+  defp local_process_alive?(pid) when is_pid(pid) do
+    node(pid) == node() and Process.alive?(pid)
+  end
+
+  defp local_process_alive?(_pid), do: false
+
+  # A channel built by connect/2 carries its own adapter_payload and can serve
+  # the RPC directly — but only while its transport process is alive; a stale
+  # snapshot of a re-establishing connection must fail with UNAVAILABLE
+  # instead of handing the adapter a dead conn_pid. The virtual handle of a
+  # named connection has no payload at all and always fails here.
+  defp fallback_channel(%Channel{adapter_payload: %{conn_pid: pid}} = channel) do
+    if local_process_alive?(pid) do
+      {:ok, channel}
+    else
+      unavailable_error(channel.ref)
+    end
+  end
+
+  defp fallback_channel(%Channel{adapter_payload: payload} = channel) when is_map(payload),
+    do: {:ok, channel}
+
+  defp fallback_channel(%Channel{ref: ref}), do: unavailable_error(ref)
+
+  defp unavailable_error(ref) do
+    {:error,
+     GRPC.RPCError.exception(
+       GRPC.Status.unavailable(),
+       "no healthy connection available for #{inspect(ref)}"
+     )}
+  end
+
+  defp unavailable_result(
+         error,
+         %{channel: channel} = stream,
+         request,
+         req_mod,
+         res_mod,
+         req_stream,
+         opts
+       ) do
+    config_ch =
+      case Connection.get_channel(channel.ref) do
+        {:ok, %Channel{} = virtual_channel} -> virtual_channel
+        _ -> channel
+      end
+
+    compressor = Keyword.get(opts, :compressor, config_ch.compressor)
 
     stream = %{
       stream
-      | codec: Keyword.get(opts, :codec, ch.codec),
+      | request_mod: req_mod,
+        response_mod: res_mod,
+        codec: Keyword.get(opts, :codec, config_ch.codec),
         compressor: compressor,
-        accepted_compressors: accepted_compressors
+        accepted_compressors:
+          Keyword.get(opts, :accepted_compressors, config_ch.accepted_compressors)
     }
 
-    GRPC.Telemetry.client_span(stream, request, fn ->
-      do_call(req_stream, stream, request, opts)
+    GRPC.Client.Telemetry.client_span(stream, request, fn ->
+      last = fn _stream, _request -> {:error, error} end
+      result = run_interceptors(config_ch, last).(stream, request)
+
+      if result == {:error, error} do
+        GRPC.Client.Telemetry.mark_rpc_failure(:local_pre_send, :connection_unavailable)
+      end
+
+      # Request-streaming calls return a stream, so an error tuple cannot
+      # express failure to them and errors raise instead. An interceptor may
+      # have rescued the failure into a usable result; honor it the same way
+      # do_call honors the chain's return value.
+      case {req_stream, result} do
+        {true, {:error, %GRPC.RPCError{} = transformed}} -> raise transformed
+        {true, {:error, _other}} -> raise error
+        _ -> result
+      end
     end)
+  end
+
+  defp run_interceptors(channel, last) do
+    Enum.reduce(channel.interceptors, last, fn {interceptor, opts}, acc ->
+      fn s, r -> interceptor.call(s, r, acc, opts) end
+    end)
+  end
+
+  # Like `run_interceptors/2`, for a `next` that returns headers. An interceptor
+  # gets the long shape only if its `return_headers?/1` says so.
+  defp run_interceptors(channel, last, server_stream?) do
+    Enum.reduce(channel.interceptors, last, fn {interceptor, opts} = entry, acc ->
+      if return_headers?(entry) do
+        fn s, r -> interceptor.call(s, r, acc, opts) end
+      else
+        fn s, r -> call_without_headers(interceptor, opts, s, r, acc, server_stream?) end
+      end
+    end)
+  end
+
+  defp return_headers?({interceptor, opts}) do
+    Code.ensure_loaded?(interceptor) and function_exported?(interceptor, :return_headers?, 1) and
+      interceptor.return_headers?(opts)
+  end
+
+  # Strips the headers from the result of `next` and sends them to the process
+  # that runs the interceptor. `next` may run in another process, so the process
+  # dictionary is not used. When the interceptor returns, that process takes the
+  # last message with `receive ... after 0`. This is right only if the
+  # interceptor waits for every process that calls `next`, for example with
+  # `Task.await/2`. A late call finds the wrapper closed (`mode` is not 0) and
+  # sends nothing, so no message stays in the mailbox. The check and the send
+  # are not atomic, so this is best effort: a call in that gap can leave one
+  # message. If the interceptor returns `{:ok, reply}` or `{:ok, replies}`,
+  # the headers go back, so an interceptor further out still sees them.
+  defp call_without_headers(interceptor, opts, stream, req, next, server_stream?) do
+    owner = self()
+    ref = make_ref()
+    # 0: the wrapper is open, and `owner` waits for the messages. 1: the
+    # wrapper is closed, and the process that reads the stream gets the
+    # trailers. 2: the wrapper is closed, and nobody gets a message.
+    mode = :atomics.new(1, [])
+
+    next = fn s, r ->
+      case next.(s, r) do
+        {:ok, replies, %{} = headers} when server_stream? ->
+          send_headers(owner, ref, mode, headers)
+          {:ok, drop_trailers(replies, owner, ref, mode)}
+
+        {:ok, reply, %{} = headers} ->
+          send_headers(owner, ref, mode, headers)
+          {:ok, reply}
+
+        other ->
+          other
+      end
+    end
+
+    try do
+      result = interceptor.call(stream, req, next, opts)
+      restore_headers(result, take_last(ref, :headers), ref, mode, server_stream?)
+    after
+      :atomics.compare_exchange(mode, 1, 0, 2)
+      flush(ref)
+    end
+  end
+
+  defp send_headers(owner, ref, mode, headers) do
+    if :atomics.get(mode, 1) == 0, do: send(owner, {ref, :headers, headers})
+    :ok
+  end
+
+  # The trailers item is the last item of the stream. Send it aside as the
+  # stream runs, so the plain interceptor never sees it. The process that reads
+  # the stream must also run the last item of `restore_headers/5`. If another
+  # process reads it, for example `Task.async_stream/3`, the trailers are lost
+  # and a message stays in that process.
+  defp drop_trailers(replies, owner, ref, mode) do
+    Stream.flat_map(replies, fn
+      {:trailers, trailers} ->
+        case :atomics.get(mode, 1) do
+          0 -> send(owner, {ref, :trailers, trailers})
+          1 -> send(self(), {ref, :trailers, trailers})
+          _ -> :ok
+        end
+
+        []
+
+      reply ->
+        [reply]
+    end)
+  end
+
+  # Whatever the plain interceptor made of the replies stays. The trailers
+  # follow it as a last item. If the interceptor already read the stream to its
+  # end, the item holds them. Otherwise the item takes them from the process
+  # that reads the stream, when it reaches the end.
+  defp restore_headers({:ok, replies}, %{} = headers, ref, mode, true) do
+    last =
+      case take_last(ref, :trailers) do
+        nil ->
+          :atomics.put(mode, 1, 1)
+
+          Stream.flat_map([ref], fn ref ->
+            case take_last(ref, :trailers) do
+              nil -> []
+              trailers -> [{:trailers, trailers}]
+            end
+          end)
+
+        trailers ->
+          [{:trailers, trailers}]
+      end
+
+    {:ok, Stream.concat(replies, last), headers}
+  end
+
+  defp restore_headers({:ok, reply}, %{} = headers, _ref, _mode, false),
+    do: {:ok, reply, headers}
+
+  defp restore_headers(result, _headers, _ref, _mode, _server_stream?), do: result
+
+  # The last message of `kind` for `ref`, or `nil`. It does not wait.
+  defp take_last(ref, kind, last \\ nil) do
+    receive do
+      {^ref, ^kind, value} -> take_last(ref, kind, value)
+    after
+      0 -> last
+    end
+  end
+
+  defp flush(ref) do
+    receive do
+      {^ref, _kind, _value} -> flush(ref)
+    after
+      0 -> :ok
+    end
   end
 
   defp do_call(
@@ -298,34 +865,45 @@ defmodule GRPC.Stub do
          request,
          opts
        ) do
+    caller_asked? = !!opts[:return_headers]
+    # Ask the adapter for headers only if the caller or an interceptor wants them.
+    headers? = caller_asked? or Enum.any?(channel.interceptors, &return_headers?/1)
+
     last = fn %{codec: codec, compressor: compressor} = s, _ ->
       message = codec.encode(request)
       opts = Keyword.put(opts, :compressor, compressor)
+      opts = if headers?, do: Keyword.put(opts, :return_headers, true), else: opts
 
-      s
-      |> channel.adapter.send_request(message, opts)
-      |> recv(opts)
+      with :ok <- GRPC.Client.Stream.check_message_length(message) do
+        s
+        |> channel.adapter.send_request(message, opts)
+        |> recv(opts)
+      end
     end
 
-    next =
-      Enum.reduce(channel.interceptors, last, fn {interceptor, opts}, acc ->
-        fn s, r -> interceptor.call(s, r, acc, opts) end
-      end)
-
-    next.(stream, request)
+    if headers? and not caller_asked? do
+      channel
+      |> run_interceptors(last, stream.server_stream)
+      |> then(& &1.(stream, request))
+      |> strip_headers(stream.server_stream)
+    else
+      run_interceptors(channel, last).(stream, request)
+    end
   end
 
   defp do_call(true, %{channel: channel} = stream, req, opts) do
+    # The Mint adapter keeps a reply's headers and trailers only if the flag is
+    # set when the stream opens, and `handle_recv/3` needs them at `recv/2`.
+    opts =
+      if recv_interceptors(channel) == [],
+        do: opts,
+        else: Keyword.put(opts, :return_headers, true)
+
     last = fn s, _ ->
       channel.adapter.send_headers(s, opts)
     end
 
-    next =
-      Enum.reduce(channel.interceptors, last, fn {interceptor, opts}, acc ->
-        fn s, r -> interceptor.call(s, r, acc, opts) end
-      end)
-
-    next.(stream, req)
+    run_interceptors(channel, last).(stream, req)
   end
 
   @doc """
@@ -339,7 +917,6 @@ defmodule GRPC.Stub do
     * `:end_stream` - indicates it's the last one request, then the stream will be in
       half_closed state. Default is false.
   """
-  @spec send_request(GRPC.Client.Stream.t(), struct, keyword()) :: GRPC.Client.Stream.t()
   def send_request(%{__interface__: interface} = stream, request, opts \\ []) do
     interface[:send_request].(stream, request, opts)
   end
@@ -354,7 +931,6 @@ defmodule GRPC.Stub do
       iex> stream = GRPC.Stub.send_request(stream, request)
       iex> GRPC.Stub.end_stream(stream)
   """
-  @spec end_stream(GRPC.Client.Stream.t()) :: GRPC.Client.Stream.t()
   def end_stream(%{channel: channel} = stream) do
     channel.adapter.end_stream(stream)
   end
@@ -365,6 +941,8 @@ defmodule GRPC.Stub do
   After that, callings to `recv/2` will return a CANCEL error.
   """
   def cancel(%{channel: channel} = stream) do
+    release_stream_lease(stream)
+
     case channel.adapter.cancel(stream) do
       :ok -> %{stream | canceled: true}
       other -> other
@@ -414,15 +992,10 @@ defmodule GRPC.Stub do
       iex> ex_stream |> Enum.to_list()
       []
   """
-  @spec recv(GRPC.Client.Stream.t(), keyword()) ::
-          {:ok, struct()}
-          | {:ok, struct(), map()}
-          | {:ok, Enumerable.t()}
-          | {:ok, Enumerable.t(), map()}
-          | {:error, any()}
   def recv(stream, opts \\ [])
 
-  def recv(%{canceled: true}, _) do
+  def recv(%{canceled: true} = stream, _) do
+    release_stream_lease(stream)
     {:error, @canceled_error}
   end
 
@@ -434,7 +1007,138 @@ defmodule GRPC.Stub do
         opts
       end
 
-    interface[:receive_data].(stream, opts)
+    # `handle_recv/3` interceptors see headers and trailers whether or not the
+    # caller asked, so ask the adapter for them and strip them afterwards.
+    # Unary and server-streaming calls run their interceptors in `call/5`.
+    recv_interceptors = recv_interceptors(stream)
+    caller_opts = opts
+
+    opts =
+      if recv_interceptors != [] and is_list(opts),
+        do: Keyword.put(opts, :return_headers, true),
+        else: opts
+
+    try do
+      interface[:receive_data].(stream, opts)
+    rescue
+      e ->
+        release_stream_lease(stream)
+        reraise e, __STACKTRACE__
+    catch
+      kind, reason ->
+        release_stream_lease(stream)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    else
+      result ->
+        result = handle_recv_result(result, stream)
+
+        if recv_interceptors == [] do
+          result
+        else
+          recv_interceptors
+          |> Enum.reduce(result, fn {interceptor, interceptor_opts}, acc ->
+            interceptor.handle_recv(stream, acc, interceptor_opts)
+          end)
+          |> strip_headers(streaming_response?(stream), caller_opts)
+        end
+    end
+  end
+
+  # Interceptors of a client-streaming or bidi stream that implement the
+  # optional `handle_recv/3`, in the order they run.
+  defp recv_interceptors(%{grpc_type: type, channel: channel})
+       when type in [:client_stream, :bidirectional_stream],
+       do: recv_interceptors(channel)
+
+  defp recv_interceptors(%{interceptors: interceptors}) when is_list(interceptors) do
+    Enum.filter(interceptors, fn {interceptor, _opts} ->
+      Code.ensure_loaded?(interceptor) and function_exported?(interceptor, :handle_recv, 3)
+    end)
+  end
+
+  defp recv_interceptors(_), do: []
+
+  # Puts a result back in the shape the caller asked for. With `return_headers`
+  # the caller gets the result as the adapter built it.
+  defp strip_headers(result, streaming_response?, opts) do
+    if opts[:return_headers] do
+      result
+    else
+      strip_headers(result, streaming_response?)
+    end
+  end
+
+  defp strip_headers({:ok, [], %{} = _headers}, true), do: {:ok, []}
+
+  defp strip_headers({:ok, replies, %{} = _headers}, true),
+    do: {:ok, Stream.reject(replies, &match?({:trailers, _}, &1))}
+
+  defp strip_headers({:ok, reply, %{} = _headers}, false), do: {:ok, reply}
+  defp strip_headers(result, _streaming_response?), do: result
+
+  defp stream_lease_handle(%{payload: %{__pool_lease_handle__: handle}}), do: handle
+  defp stream_lease_handle(_), do: nil
+
+  defp release_stream_lease(stream) do
+    stream
+    |> stream_lease_handle()
+    |> release_lease_handle()
+  end
+
+  defp release_lease_handle(%{channel: channel, lease: lease, atomics: atomics}) do
+    if :atomics.exchange(atomics, 1, 1) == 0 do
+      release_channel(channel, lease)
+    end
+  end
+
+  defp release_lease_handle(_), do: :ok
+
+  defp streaming_response?(%{server_stream: true}), do: true
+
+  defp streaming_response?(%{grpc_type: type})
+       when type in [:server_stream, :bidirectional_stream],
+       do: true
+
+  defp streaming_response?(_), do: false
+
+  defp handle_recv_result(result, stream) do
+    handle = stream_lease_handle(stream)
+
+    if streaming_response?(stream) do
+      case result do
+        {:ok, []} ->
+          release_lease_handle(handle)
+          {:ok, []}
+
+        {:ok, [], headers} ->
+          release_lease_handle(handle)
+          {:ok, [], headers}
+
+        {:ok, enum_stream} ->
+          {:ok, wrap_stream_with_lease_handle(enum_stream, handle)}
+
+        {:ok, enum_stream, headers} ->
+          {:ok, wrap_stream_with_lease_handle(enum_stream, handle), headers}
+
+        error_or_other ->
+          release_lease_handle(handle)
+          error_or_other
+      end
+    else
+      release_lease_handle(handle)
+      result
+    end
+  end
+
+  defp wrap_stream_with_lease_handle(enum_stream, nil), do: enum_stream
+
+  defp wrap_stream_with_lease_handle(enum_stream, handle) do
+    Stream.transform(
+      enum_stream,
+      fn -> nil end,
+      fn item, acc -> {[item], acc} end,
+      fn _acc -> release_lease_handle(handle) end
+    )
   end
 
   @valid_req_opts [

@@ -1,486 +1,810 @@
-defmodule GRPC.Client.Adapters.Gun do
-  @moduledoc """
-  A client adapter using Gun
+if Code.ensure_loaded?(:gun) do
+  defmodule GRPC.Client.Adapters.Gun do
+    @moduledoc """
+    A client adapter using Gun.
 
-  `conn_pid` and `stream_ref` are stored in `GRPC.Server.Stream`.
-  """
+    `conn_pid` stores the adapter-managed connection process pid and per-request
+    `stream_ref` values are stored in `GRPC.Client.Stream`.
 
-  @behaviour GRPC.Client.Adapter
+    This adapter requires a compatible version of `:gun` to use. Add `:gun` to
+    your project's dependencies, then recompile `:grpc`:
 
-  @default_tcp_opts [nodelay: true]
-  @max_retries 100
+    ```shell
+    mix deps.clean grpc
+    mix deps.compile grpc
+    ```
 
-  @impl true
-  def connect(channel, opts) when is_list(opts) do
-    # handle opts as a map due to :gun.open
-    opts = Map.new(opts)
+    ## Options
 
-    case channel do
-      %{scheme: "https"} -> connect_securely(channel, opts)
-      _ -> connect_insecurely(channel, opts)
-    end
-  end
+    Options in `:adapter_opts` that this adapter reads itself, besides the ones Gun takes:
 
-  defp connect_securely(%{cred: %{ssl: ssl}} = channel, opts) do
-    transport_opts = Map.get(opts, :transport_opts) || []
+      * `:response_window` - bytes of a response the adapter reads ahead of the
+        caller, per stream (default: `1_048_576`). The least value is `16_384`, one
+        HTTP/2 frame. Gun counts the window in DATA frames, `ceil(window / 16_384)`
+        of them. Gun stops sending the stream's window updates once that many
+        frames are unread, and the adapter reopens the window as the caller takes
+        messages, so a slow consumer slows the server instead of filling memory.
+        `:infinity` turns the limit off.
 
-    tls_opts = Keyword.merge(ssl, transport_opts)
+    The window limits bytes more than entries. After the frame count is used up,
+    the peer can still fill what is left of the HTTP/2 stream window. Gun's
+    stream window is set to `:response_window` unless `:http2_opts` gives
+    `:initial_stream_window_size`, and cowlib adds 65,535 bytes each time Gun
+    reopens it (`cow_http2_machine:ensure_window/3`, option
+    `stream_window_margin_size`). The queue therefore holds at most
+    `ceil(window / 16_384)` frames of 16 KiB, plus `window + 65_535` bytes.
+    Each queued entry is one DATA frame. A server that sends one small message
+    per frame fills those bytes with many small entries, for example about 16,000
+    entries of 8 bytes for a 64 KiB window. A larger `max_frame_size_received` in
+    `:http2_opts` raises the byte limit in the same way.
 
-    open_opts =
-      opts
-      |> Map.delete(:transport_opts)
-      |> Map.merge(%{
-        transport: :ssl,
-        protocols: [:http2],
-        tcp_opts: @default_tcp_opts,
-        tls_opts: tls_opts
-      })
+    A message larger than the window still arrives in full, because each read of
+    a frame reopens the window. A stream window under one frame would stall
+    cowlib senders, which hold data back when the stream window is under 16,384
+    bytes and the data does not fit. A WINDOW_UPDATE would restart such a
+    stream. Gun sends none before it receives data. A held-back stream sends
+    none. The adapter therefore also rejects
+    `http2_opts: %{initial_stream_window_size: n}` when `n` is not an integer,
+    or is under `16_384`. The option is the stream window that Gun announces, so
+    the check does not depend on `:response_window`.
 
-    do_connect(channel, open_opts)
-  end
+    `initial_connection_window_size` has no such floor. A cowlib sender holds
+    data back only when the stream window is under 16,384 bytes. The adapter
+    rejects a value that is not an integer, or is under `65_535`, for another
+    reason: cowlib subtracts 65,535 in `cow_http2_machine:common_preface/1`, and
+    `update_window/2` raises `FunctionClauseError`, so the connection does not
+    open.
+    """
 
-  defp connect_insecurely(channel, opts) do
-    opts =
-      Map.update(
-        opts,
-        :http2_opts,
-        %{settings_timeout: :infinity},
-        &Map.put(&1, :settings_timeout, :infinity)
-      )
+    @behaviour GRPC.Client.Adapter
 
-    transport_opts = Map.get(opts, :transport_opts) || []
+    alias GRPC.Client.Adapter
+    alias GRPC.Client.Adapters.Gun.ConnectionProcess
 
-    tcp_opts = Keyword.merge(@default_tcp_opts, transport_opts)
+    @default_tcp_opts [nodelay: true]
+    @max_retries 100
+    # Default of `:response_window`, in bytes.
+    @default_response_window 1_048_576
+    # One frame. A smaller window stalls a cowlib peer, which holds data back
+    # while the stream window is under 16,384 bytes and the data does not fit.
+    @min_response_window 16_384
+    # The HTTP/2 default connection window. cowlib crashes below it.
+    @min_connection_window 65_535
 
-    open_opts =
-      opts
-      |> Map.delete(:transport_opts)
-      |> Map.merge(%{transport: :tcp, protocols: [:http2], tcp_opts: tcp_opts})
+    @impl true
+    def validate_opts(opts) when is_list(opts) do
+      http2_opts = Keyword.get(opts, :http2_opts)
 
-    do_connect(channel, open_opts)
-  end
-
-  defp do_connect(%{host: host, port: port} = channel, open_opts) do
-    open_opts = Map.merge(%{retry: @max_retries, retry_fun: &__MODULE__.retry_fun/2}, open_opts)
-
-    {:ok, conn_pid} = open(host, port, open_opts)
-
-    case :gun.await_up(conn_pid) do
-      {:ok, :http2} ->
-        {:ok, Map.put(channel, :adapter_payload, %{conn_pid: conn_pid})}
-
-      {:ok, proto} ->
-        :gun.shutdown(conn_pid)
-        {:error, "Error when opening connection: protocol #{proto} is not http2"}
-
-      {:error, reason} ->
-        :gun.shutdown(conn_pid)
-        {:error, reason}
-    end
-  end
-
-  @impl true
-  def disconnect(%{adapter_payload: %{conn_pid: gun_pid}} = channel)
-      when is_pid(gun_pid) do
-    :ok = :gun.shutdown(gun_pid)
-    {:ok, %{channel | adapter_payload: %{conn_pid: nil}}}
-  end
-
-  def disconnect(%{adapter_payload: %{conn_pid: nil}} = channel) do
-    {:ok, channel}
-  end
-
-  defp open({:local, socket_path}, _port, open_opts),
-    do: :gun.open_unix(socket_path, open_opts)
-
-  defp open(host, port, open_opts),
-    do: :gun.open(String.to_charlist(host), port, open_opts)
-
-  @impl true
-  def send_request(stream, message, opts) do
-    stream_ref = do_send_request(stream, message, opts)
-    GRPC.Client.Stream.put_payload(stream, :stream_ref, stream_ref)
-  end
-
-  defp do_send_request(
-         %{channel: %{adapter_payload: %{conn_pid: conn_pid}}, path: path} = stream,
-         message,
-         opts
-       ) do
-    headers = GRPC.Transport.HTTP2.client_headers_without_reserved(stream, opts)
-    {:ok, data, _} = GRPC.Message.to_data(message, opts)
-    :gun.post(conn_pid, path, headers, data)
-  end
-
-  @impl true
-  def send_headers(
-        %{channel: %{adapter_payload: %{conn_pid: conn_pid}}, path: path} = stream,
-        opts
-      ) do
-    headers = GRPC.Transport.HTTP2.client_headers_without_reserved(stream, opts)
-    stream_ref = :gun.post(conn_pid, path, headers)
-    GRPC.Client.Stream.put_payload(stream, :stream_ref, stream_ref)
-  end
-
-  @impl true
-  def send_data(%{channel: channel, payload: %{stream_ref: stream_ref}} = stream, message, opts) do
-    conn_pid = channel.adapter_payload[:conn_pid]
-    fin = if opts[:send_end_stream], do: :fin, else: :nofin
-    {:ok, data, _} = GRPC.Message.to_data(message, opts)
-    :gun.data(conn_pid, stream_ref, fin, data)
-    stream
-  end
-
-  @impl true
-  def end_stream(%{channel: channel, payload: %{stream_ref: stream_ref}} = stream) do
-    conn_pid = channel.adapter_payload[:conn_pid]
-    :gun.data(conn_pid, stream_ref, :fin, "")
-    stream
-  end
-
-  @impl true
-  def cancel(stream) do
-    %{
-      channel: %{adapter_payload: %{conn_pid: conn_pid}},
-      payload: %{stream_ref: stream_ref}
-    } = stream
-
-    :gun.cancel(conn_pid, stream_ref)
-  end
-
-  @impl true
-  def receive_data(
-        %{server_stream: true} = stream,
-        opts
-      ) do
-    %{channel: %{adapter_payload: adapter_payload}, payload: payload} = stream
-
-    case recv_headers(adapter_payload, payload, opts) do
-      {:ok, headers, :fin} ->
-        handle_fin_response(headers, opts)
-
-      {:ok, headers, :nofin} ->
-        handle_streaming_nofin_response(stream, headers, opts)
-
-      {:error, _} = error ->
-        error
-    end
-  end
-
-  def receive_data(stream, opts) do
-    %{payload: payload, channel: %{adapter_payload: adapter_payload}} = stream
-
-    case recv_headers(adapter_payload, payload, opts) do
-      {:ok, headers, :fin} ->
-        handle_fin_response(headers, opts)
-
-      {:ok, headers, :nofin} ->
-        handle_nofin_response(adapter_payload, payload, stream, headers, opts)
-
-      {:error, _} = error ->
-        error
-    end
-  end
-
-  defp handle_fin_response(headers, opts) do
-    # Trailers-only response: headers contain trailers, check status
-    with :ok <- parse_trailers(headers) do
-      if opts[:return_headers] do
-        {:ok, [], %{headers: headers}}
-      else
-        {:ok, []}
+      with :ok <- validate_response_window(opts),
+           :ok <- validate_stream_window(http2_opts) do
+        validate_connection_window(http2_opts)
       end
     end
-  end
 
-  defp handle_streaming_nofin_response(stream, headers, opts) do
-    response = response_stream(:nofin, stream, opts)
+    defp validate_response_window(opts) do
+      case Keyword.get(opts, :response_window, @default_response_window) do
+        :infinity ->
+          :ok
 
-    if opts[:return_headers] do
-      {:ok, response, %{headers: headers}}
-    else
-      {:ok, response}
+        window when is_integer(window) and window >= @min_response_window ->
+          :ok
+
+        other ->
+          {:error,
+           ":response_window must be :infinity or an integer of at least " <>
+             "#{@min_response_window} bytes (one HTTP/2 frame), got: #{inspect(other)}"}
+      end
     end
-  end
 
-  defp handle_nofin_response(adapter_payload, payload, stream, headers, opts) do
-    # Regular response: fetch body and trailers
-    with {:ok, body, trailers} <- recv_body(adapter_payload, payload, opts),
-         {:ok, response} <- parse_response(stream, headers, body, trailers) do
+    # `:http2_opts` is a map, as Gun takes it. Gun checks its other keys.
+    defp validate_stream_window(%{initial_stream_window_size: window}) do
+      if is_integer(window) and window >= @min_response_window do
+        :ok
+      else
+        {:error,
+         "http2_opts :initial_stream_window_size must be an integer of at least " <>
+           "#{@min_response_window} bytes (one HTTP/2 frame), got: #{inspect(window)}. " <>
+           "A cowlib peer holds data back while the stream window is under " <>
+           "#{@min_response_window} bytes and the data does not fit."}
+      end
+    end
+
+    defp validate_stream_window(_http2_opts), do: :ok
+
+    # cowlib subtracts 65,535, the protocol default of the connection window, in
+    # `cow_http2_machine:common_preface/1`. `update_window/2` raises
+    # `FunctionClauseError` for a smaller value.
+    defp validate_connection_window(%{initial_connection_window_size: window}) do
+      if is_integer(window) and window >= @min_connection_window do
+        :ok
+      else
+        {:error,
+         "http2_opts :initial_connection_window_size must be an integer of at least " <>
+           "#{@min_connection_window} bytes (the HTTP/2 default), got: #{inspect(window)}. " <>
+           "cowlib crashes when it opens a connection with a smaller value."}
+      end
+    end
+
+    defp validate_connection_window(_http2_opts), do: :ok
+
+    @impl true
+    def connect(channel, opts) when is_list(opts) do
+      # handle opts as a map due to :gun.open
+      opts = Map.new(opts)
+
+      case channel do
+        %{scheme: "https"} -> connect_securely(channel, opts)
+        _ -> connect_insecurely(channel, opts)
+      end
+    end
+
+    defp connect_securely(%{cred: %{ssl: ssl}} = channel, opts) do
+      transport_opts = Map.get(opts, :transport_opts) || []
+
+      tls_opts = Keyword.merge(ssl, transport_opts)
+
+      open_opts =
+        opts
+        |> Map.delete(:transport_opts)
+        |> Map.merge(%{
+          transport: :ssl,
+          protocols: [:http2],
+          tcp_opts: @default_tcp_opts,
+          tls_opts: tls_opts
+        })
+
+      do_connect(channel, open_opts)
+    end
+
+    defp connect_insecurely(channel, opts) do
+      opts =
+        Map.update(
+          opts,
+          :http2_opts,
+          %{settings_timeout: :infinity},
+          &Map.put(&1, :settings_timeout, :infinity)
+        )
+
+      transport_opts = Map.get(opts, :transport_opts) || []
+
+      tcp_opts = Keyword.merge(@default_tcp_opts, transport_opts)
+
+      open_opts =
+        opts
+        |> Map.delete(:transport_opts)
+        |> Map.merge(%{transport: :tcp, protocols: [:http2], tcp_opts: tcp_opts})
+
+      do_connect(channel, open_opts)
+    end
+
+    defp do_connect(channel, open_opts) do
+      # `:retry` and `:retry_fun` given in `:adapter_opts` take precedence.
+      open_opts =
+        %{retry: @max_retries, retry_fun: &__MODULE__.retry_fun/2}
+        |> Map.merge(open_opts)
+        |> Map.update(:http2_opts, %{notify_settings_changed: true}, fn opts ->
+          Map.put(opts, :notify_settings_changed, true)
+        end)
+        |> put_response_window()
+
+      case ConnectionProcess.connect(channel, open_opts) do
+        {:ok, adapter_payload} ->
+          {:ok, Map.put(channel, :adapter_payload, adapter_payload)}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+
+    # Unless `:http2_opts` says otherwise, Gun's stream window is the response window.
+    # Gun withholds the stream's WINDOW_UPDATE once the `flow` is used up, but the
+    # peer may still fill what is left of the stream window.
+    defp put_response_window(open_opts) do
+      window = Map.get(open_opts, :response_window, @default_response_window)
+      open_opts = Map.put(open_opts, :response_window, window)
+
+      if window == :infinity do
+        open_opts
+      else
+        Map.update!(open_opts, :http2_opts, &Map.put_new(&1, :initial_stream_window_size, window))
+      end
+    end
+
+    @impl true
+    def disconnect(%{adapter_payload: %{conn_pid: conn_pid}} = channel)
+        when is_pid(conn_pid) do
+      :ok = ConnectionProcess.disconnect(conn_pid)
+      {:ok, %{channel | adapter_payload: %{conn_pid: nil}}}
+    end
+
+    def disconnect(%{adapter_payload: %{conn_pid: nil}} = channel) do
+      {:ok, channel}
+    end
+
+    @impl true
+    def send_request(stream, message, opts) do
+      deadline = deadline(opts[:timeout])
+
+      case do_send_request(stream, message, opts, deadline) do
+        {:ok, stream_ref, response_pid} ->
+          stream
+          |> GRPC.Client.Stream.put_payload(:stream_ref, stream_ref)
+          |> GRPC.Client.Stream.put_payload(:response_pid, response_pid)
+          |> GRPC.Client.Stream.put_payload(:deadline, deadline)
+
+        {:error, reason} ->
+          put_request_error(stream, reason)
+      end
+    end
+
+    defp do_send_request(
+           %{channel: %{adapter_payload: %{conn_pid: conn_pid}}, path: path} = stream,
+           message,
+           opts,
+           deadline
+         ) do
+      headers = GRPC.Transport.HTTP2.client_headers_without_reserved(stream, opts)
+      {:ok, data, _} = GRPC.Message.to_data(message, opts)
+
+      case call_connection(conn_pid, fn ->
+             ConnectionProcess.request(conn_pid, path, headers, data, deadline)
+           end) do
+        {:ok, %{stream_ref: stream_ref, response_pid: response_pid}} ->
+          {:ok, stream_ref, response_pid}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+
+    @impl true
+    def send_headers(
+          %{channel: %{adapter_payload: %{conn_pid: conn_pid}}, path: path} = stream,
+          opts
+        ) do
+      deadline = deadline(opts[:timeout])
+      headers = GRPC.Transport.HTTP2.client_headers_without_reserved(stream, opts)
+
+      case call_connection(conn_pid, fn ->
+             ConnectionProcess.open_stream(conn_pid, path, headers, deadline)
+           end) do
+        {:ok, %{stream_ref: stream_ref, response_pid: response_pid}} ->
+          stream
+          |> GRPC.Client.Stream.put_payload(:stream_ref, stream_ref)
+          |> GRPC.Client.Stream.put_payload(:response_pid, response_pid)
+          |> GRPC.Client.Stream.put_payload(:deadline, deadline)
+
+        {:error, reason} ->
+          put_request_error(stream, reason)
+      end
+    end
+
+    # A failed `send_request/3`, `send_headers/2` or `send_data/3` leaves the error
+    # in the payload, and `receive_data/2` returns it.
+    @impl true
+    def send_data(%{payload: %{request_error: _}} = stream, _message, _opts), do: stream
+
+    def send_data(%{channel: channel, payload: %{stream_ref: stream_ref}} = stream, message, opts) do
+      conn_pid = channel.adapter_payload[:conn_pid]
+      fin = if opts[:send_end_stream], do: :fin, else: :nofin
+      {:ok, data, _} = GRPC.Message.to_data(message, opts)
+
+      stream_data(stream, conn_pid, stream_ref, fin, data)
+    end
+
+    @impl true
+    def end_stream(%{payload: %{request_error: _}} = stream), do: stream
+
+    def end_stream(%{channel: channel, payload: %{stream_ref: stream_ref}} = stream) do
+      conn_pid = channel.adapter_payload[:conn_pid]
+
+      stream_data(stream, conn_pid, stream_ref, :fin, "")
+    end
+
+    defp stream_data(stream, conn_pid, stream_ref, fin, data) do
+      case call_connection(conn_pid, fn ->
+             ConnectionProcess.send_data(conn_pid, stream_ref, fin, data)
+           end) do
+        :ok -> stream
+        {:error, reason} -> put_request_error(stream, reason)
+      end
+    end
+
+    @impl true
+    def cancel(%{payload: %{request_error: _}}), do: :ok
+
+    def cancel(stream) do
+      %{
+        channel: %{adapter_payload: %{conn_pid: conn_pid}},
+        payload: %{stream_ref: stream_ref}
+      } = stream
+
+      ConnectionProcess.cancel(conn_pid, stream_ref)
+    end
+
+    @impl true
+    def receive_data(%{payload: %{request_error: error}}, _opts), do: {:error, error}
+
+    def receive_data(
+          %{server_stream: true} = stream,
+          opts
+        ) do
+      %{payload: payload} = stream
+      deadline = receive_deadline(payload, opts)
+
+      case recv_headers(payload, deadline) do
+        {:ok, headers, :fin} ->
+          handle_fin_response(headers, opts)
+
+        {:ok, headers, :nofin} ->
+          handle_streaming_nofin_response(stream, headers, opts, deadline)
+
+        {:error, _} = error ->
+          error
+      end
+    end
+
+    def receive_data(stream, opts) do
+      %{payload: payload} = stream
+      deadline = receive_deadline(payload, opts)
+
+      case recv_headers(payload, deadline) do
+        {:ok, headers, :fin} ->
+          handle_fin_response(headers, opts)
+
+        {:ok, headers, :nofin} ->
+          handle_nofin_response(payload, stream, headers, opts, deadline)
+
+        {:error, _} = error ->
+          error
+      end
+    end
+
+    defp handle_fin_response(headers, opts) do
+      # Trailers-only response: headers contain trailers, check status
+      with :ok <- parse_trailers(headers) do
+        if opts[:return_headers] do
+          {:ok, [], %{headers: headers}}
+        else
+          {:ok, []}
+        end
+      end
+    end
+
+    defp handle_streaming_nofin_response(stream, headers, opts, deadline) do
+      response = response_stream(:nofin, stream, opts, deadline)
+
       if opts[:return_headers] do
-        {:ok, response, %{headers: headers, trailers: trailers}}
+        {:ok, response, %{headers: headers}}
       else
         {:ok, response}
       end
     end
-  end
 
-  defp recv_headers(%{conn_pid: conn_pid}, %{stream_ref: stream_ref}, opts) do
-    case await(conn_pid, stream_ref, opts[:timeout]) do
-      {:response, headers, fin} ->
-        {:ok, headers, fin}
+    defp handle_nofin_response(payload, stream, headers, opts, deadline) do
+      # Regular response: fetch body and trailers
+      with {:ok, body, trailers} <- recv_body(stream, payload, deadline),
+           {:ok, response, embedded_trailers} <- parse_response(stream, headers, body, trailers) do
+        if opts[:return_headers] do
+          all_trailers = Map.merge(trailers, embedded_trailers)
 
-      {:error, _} = error ->
-        error
-
-      other ->
-        {:error,
-         GRPC.RPCError.exception(
-           GRPC.Status.unknown(),
-           "unexpected when waiting for headers: #{inspect(other)}"
-         )}
-    end
-  end
-
-  defp recv_data_or_trailers(%{conn_pid: conn_pid}, %{stream_ref: stream_ref}, opts) do
-    case await(conn_pid, stream_ref, opts[:timeout]) do
-      data = {:data, _} ->
-        data
-
-      trailers = {:trailers, _} ->
-        trailers
-
-      {:error, _} = error ->
-        error
-
-      other ->
-        {:error,
-         GRPC.RPCError.exception(
-           GRPC.Status.unknown(),
-           "unexpected when waiting for data: #{inspect(other)}"
-         )}
-    end
-  end
-
-  defp await(conn_pid, stream_ref, timeout) do
-    # We should use server timeout for most time
-    timeout =
-      if is_integer(timeout) do
-        timeout * 2
-      else
-        timeout
-      end
-
-    case :gun.await(conn_pid, stream_ref, timeout) do
-      {:response, :fin, status, headers} ->
-        if status == 200 do
-          headers = GRPC.Transport.HTTP2.decode_headers(headers)
-          {:response, headers, :fin}
+          {
+            :ok,
+            response,
+            %{headers: headers, trailers: all_trailers}
+          }
         else
+          {:ok, response}
+        end
+      end
+    end
+
+    defp recv_headers(%{response_pid: response_pid}, deadline) do
+      case await(response_pid, deadline) do
+        {:response, headers, fin} ->
+          {:ok, headers, fin}
+
+        {:error, _} = error ->
+          error
+
+        other ->
           {:error,
            GRPC.RPCError.exception(
-             GRPC.Status.internal(),
-             "status got is #{status} instead of 200"
+             GRPC.Status.unknown(),
+             "unexpected when waiting for headers: #{inspect(other)}"
            )}
-        end
+      end
+    end
 
-      {:response, :nofin, status, headers} ->
-        if status == 200 do
-          headers = GRPC.Transport.HTTP2.decode_headers(headers)
-          {:response, headers, :nofin}
-        else
+    defp recv_data_or_trailers(%{response_pid: response_pid}, deadline) do
+      case await(response_pid, deadline) do
+        data = {:data, _} ->
+          data
+
+        trailers = {:trailers, _} ->
+          trailers
+
+        {:error, _} = error ->
+          error
+
+        other ->
           {:error,
            GRPC.RPCError.exception(
-             GRPC.Status.internal(),
-             "status got is #{status} instead of 200"
+             GRPC.Status.unknown(),
+             "unexpected when waiting for data: #{inspect(other)}"
            )}
+      end
+    end
+
+    defp await(response_pid, deadline) do
+      case GRPC.Client.Adapters.Gun.StreamResponseProcess.await(response_pid, deadline) do
+        {:response, :fin, status, headers} ->
+          if status == 200 do
+            headers = GRPC.Transport.HTTP2.decode_headers(headers)
+            {:response, headers, :fin}
+          else
+            {:error,
+             GRPC.RPCError.exception(
+               GRPC.Status.internal(),
+               "status got is #{status} instead of 200"
+             )}
+          end
+
+        {:response, :nofin, status, headers} ->
+          if status == 200 do
+            headers = GRPC.Transport.HTTP2.decode_headers(headers)
+            {:response, headers, :nofin}
+          else
+            {:error,
+             GRPC.RPCError.exception(
+               GRPC.Status.internal(),
+               "status got is #{status} instead of 200"
+             )}
+          end
+
+        {:data, :fin, data} ->
+          {:data, data}
+
+        {:data, :nofin, data} ->
+          {:data, data}
+
+        trailers = {:trailers, _} ->
+          trailers
+
+        {:error, :timeout} ->
+          deadline_exceeded()
+
+        # Connection-level failures are UNAVAILABLE per the gRPC status spec:
+        # the RPC never completed on a live connection, so callers can safely
+        # retry (deadline errors above stay DEADLINE_EXCEEDED).
+        {:error, {:connection_error, :closed}} when is_integer(deadline) ->
+          if deadline <= System.monotonic_time(:millisecond) do
+            deadline_exceeded()
+          else
+            connection_error(:closed)
+          end
+
+        {:error, {:connection_error, msg}} ->
+          connection_error(msg)
+
+        {:error, {:stream_error, msg}} ->
+          GRPC.Client.Telemetry.mark_rpc_failure(:after_dispatch, :stream_error)
+
+          {:error,
+           GRPC.RPCError.exception(GRPC.Status.internal(), "stream_error: #{inspect(msg)}")}
+
+        # Gun's own way to report a gone connection, e.g. `{:down, :normal}`
+        {:error, {reason, msg}} when reason in [:down, :noproc, :normal, :shutdown] ->
+          connection_error({reason, msg})
+
+        {:error, {reason, msg}} ->
+          {:error,
+           GRPC.RPCError.exception(GRPC.Status.unknown(), "#{inspect(reason)}: #{inspect(msg)}")}
+
+        other ->
+          {:error,
+           GRPC.RPCError.exception(
+             GRPC.Status.unknown(),
+             "unexpected message when waiting for server: #{inspect(other)}"
+           )}
+      end
+    end
+
+    def retry_fun(retries, _opts) do
+      curr = @max_retries - retries + 1
+
+      timeout =
+        if curr < 11 do
+          :math.pow(1.6, curr - 1) * 1000
+        else
+          120_000
         end
 
-      {:data, :fin, data} ->
-        {:data, data}
+      jitter =
+        if function_exported?(:rand, :uniform_real, 0) do
+          (:rand.uniform_real() - 0.5) / 2.5
+        else
+          (:rand.uniform() - 0.5) / 2.5
+        end
 
-      {:data, :nofin, data} ->
-        {:data, data}
-
-      trailers = {:trailers, _} ->
-        trailers
-
-      {:error, :timeout} ->
-        {:error,
-         GRPC.RPCError.exception(
-           GRPC.Status.deadline_exceeded(),
-           "timeout when waiting for server"
-         )}
-
-      {:error, {reason, msg}} when reason in [:stream_error, :connection_error] ->
-        {:error,
-         GRPC.RPCError.exception(GRPC.Status.internal(), "#{inspect(reason)}: #{inspect(msg)}")}
-
-      {:error, {reason, msg}} ->
-        {:error,
-         GRPC.RPCError.exception(GRPC.Status.unknown(), "#{inspect(reason)}: #{inspect(msg)}")}
-
-      other ->
-        {:error,
-         GRPC.RPCError.exception(
-           GRPC.Status.unknown(),
-           "unexpected message when waiting for server: #{inspect(other)}"
-         )}
+      timeout = round(timeout + jitter * timeout)
+      %{retries: retries - 1, timeout: timeout}
     end
-  end
 
-  def retry_fun(retries, _opts) do
-    curr = @max_retries - retries + 1
+    defp recv_body(stream, stream_payload, deadline) do
+      recv_body(stream, stream_payload, [], 0, deadline)
+    end
 
-    timeout =
-      if curr < 11 do
-        :math.pow(1.6, curr - 1) * 1000
-      else
-        120_000
+    defp recv_body(stream, stream_payload, acc, size, deadline) do
+      case recv_data_or_trailers(stream_payload, deadline) do
+        {:data, data} ->
+          acc = [acc, data]
+          new_size = size + byte_size(data)
+
+          with :ok <- check_body_prefix(stream, acc, size, new_size) do
+            recv_body(stream, stream_payload, acc, new_size, deadline)
+          end
+
+        {:trailers, trailers} ->
+          body = IO.iodata_to_binary(acc)
+          {:ok, body, GRPC.Transport.HTTP2.decode_headers(trailers)}
+
+        err ->
+          err
       end
+    end
 
-    jitter =
-      if function_exported?(:rand, :uniform_real, 0) do
-        (:rand.uniform_real() - 0.5) / 2.5
+    # Checks the length prefix in the chunk that completes it. A reply over
+    # `:max_message_length` is not read to the end: the request is cancelled, which
+    # resets the HTTP/2 stream, and the call fails with RESOURCE_EXHAUSTED. A codec
+    # that packs the body for the channel (gRPC-web text) hides the prefix until the
+    # whole body is unpacked, so it is checked later in `parse_response/4`.
+    defp check_body_prefix(%{codec: codec} = stream, acc, size, new_size)
+         when size < 5 and new_size >= 5 do
+      if function_exported?(codec, :unpack_from_channel, 1) do
+        :ok
       else
-        (:rand.uniform() - 0.5) / 2.5
+        case GRPC.Client.MessageLimit.check_prefix(IO.iodata_to_binary(acc)) do
+          :ok ->
+            :ok
+
+          {:error, _} = error ->
+            cancel(stream)
+            error
+        end
       end
-
-    timeout = round(timeout + jitter * timeout)
-    %{retries: retries - 1, timeout: timeout}
-  end
-
-  defp recv_body(conn_payload, stream_payload, opts) do
-    recv_body(conn_payload, stream_payload, "", opts)
-  end
-
-  defp recv_body(conn_payload, stream_payload, acc, opts) do
-    case recv_data_or_trailers(conn_payload, stream_payload, opts) do
-      {:data, data} ->
-        recv_body(conn_payload, stream_payload, <<acc::binary, data::binary>>, opts)
-
-      {:trailers, trailers} ->
-        {:ok, acc, GRPC.Transport.HTTP2.decode_headers(trailers)}
-
-      err ->
-        err
     end
-  end
 
-  defp response_stream(
-         :nofin,
-         %{
-           channel: %{adapter_payload: ap},
-           response_mod: res_mod,
-           codec: codec,
-           payload: payload
-         },
-         opts
-       ) do
-    state = %{
-      adapter_payload: ap,
-      payload: payload,
-      buffer: <<>>,
-      fin: false,
-      need_more: true,
-      opts: opts,
-      response_mod: res_mod,
-      codec: codec
-    }
+    defp check_body_prefix(_stream, _acc, _size, _new_size), do: :ok
 
-    Stream.unfold(state, fn s -> read_stream(s) end)
-  end
+    defp response_stream(
+           :nofin,
+           %{
+             response_mod: res_mod,
+             codec: codec,
+             payload: payload
+           } = stream,
+           opts,
+           deadline
+         ) do
+      state = %{
+        payload: payload,
+        stream: stream,
+        buffer: <<>>,
+        fin: false,
+        need_more: true,
+        opts: opts,
+        response_mod: res_mod,
+        codec: codec,
+        deadline: deadline
+      }
 
-  defp read_stream(%{buffer: <<>>, fin: true, fin_resp: nil}), do: nil
-
-  defp read_stream(%{buffer: <<>>, fin: true, fin_resp: fin_resp} = s),
-    do: {fin_resp, Map.put(s, :fin_resp, nil)}
-
-  defp read_stream(
-         %{
-           adapter_payload: ap,
-           payload: payload,
-           buffer: buffer,
-           need_more: true,
-           opts: opts
-         } = stream
-       ) do
-    case recv_data_or_trailers(ap, payload, opts) do
-      {:data, data} ->
-        stream
-        |> Map.put(:need_more, false)
-        |> Map.put(:buffer, buffer <> data)
-        |> read_stream()
-
-      {:trailers, trailers} ->
-        update_stream_with_trailers(stream, trailers, opts[:return_headers])
-
-      error = {:error, _} ->
-        {error, %{buffer: <<>>, fin: true, fin_resp: nil}}
+      Stream.unfold(state, fn s -> read_stream(s) end)
     end
-  end
 
-  defp read_stream(%{buffer: buffer, need_more: false, response_mod: res_mod, codec: codec} = s) do
-    case GRPC.Message.get_message(buffer) do
-      {{_, message}, rest} ->
-        reply = codec.decode(message, res_mod)
-        new_s = Map.put(s, :buffer, rest)
-        {{:ok, reply}, new_s}
+    defp read_stream(%{buffer: <<>>, fin: true, fin_resp: nil}), do: nil
 
-      _ ->
-        read_stream(Map.put(s, :need_more, true))
+    defp read_stream(%{buffer: <<>>, fin: true, fin_resp: fin_resp} = s),
+      do: {fin_resp, Map.put(s, :fin_resp, nil)}
+
+    defp read_stream(
+           %{
+             payload: payload,
+             buffer: buffer,
+             need_more: true,
+             opts: opts,
+             deadline: deadline
+           } = stream
+         ) do
+      case recv_data_or_trailers(payload, deadline) do
+        {:data, data} ->
+          stream
+          |> Map.put(:need_more, false)
+          |> Map.put(:buffer, buffer <> data)
+          |> read_stream()
+
+        {:trailers, trailers} ->
+          update_stream_with_trailers(stream, trailers, opts[:return_headers])
+
+        error = {:error, _} ->
+          {error, %{buffer: <<>>, fin: true, fin_resp: nil}}
+      end
     end
-  end
 
-  defp parse_response(
-         %{response_mod: res_mod, codec: codec, accepted_compressors: accepted_compressors},
-         headers,
-         body,
-         trailers
-       ) do
-    with :ok <- parse_trailers(trailers),
-         compressor <- get_compressor(headers, accepted_compressors),
-         body <- get_body(codec, body),
-         {:ok, msg} <- GRPC.Message.from_data(%{compressor: compressor}, body) do
-      {:ok, codec.decode(msg, res_mod)}
+    defp read_stream(
+           %{buffer: buffer, need_more: false, response_mod: res_mod, codec: codec, opts: opts} =
+             stream
+         ) do
+      case get_message(buffer) do
+        {:error, _} = error ->
+          # The rest of the message is not read: reset the stream.
+          cancel(stream.stream)
+          {error, %{buffer: <<>>, fin: true, fin_resp: nil}}
+
+        {{:trailers, trailers}, rest} ->
+          new_stream =
+            stream
+            |> update_stream_with_trailers(trailers, opts[:return_headers])
+            |> Map.put(:buffer, rest)
+
+          {{:ok, trailers}, new_stream}
+
+        {{_, message}, rest} ->
+          reply = codec.decode(message, res_mod)
+          new_stream = Map.put(stream, :buffer, rest)
+          {{:ok, reply}, new_stream}
+
+        _ ->
+          read_stream(Map.put(stream, :need_more, true))
+      end
     end
-  end
 
-  defp update_stream_with_trailers(stream, trailers, return_headers?) do
-    trailers = GRPC.Transport.HTTP2.decode_headers(trailers)
-
-    case parse_trailers(trailers) do
-      :ok ->
-        fin_resp = if return_headers?, do: {:trailers, trailers}
-
-        stream
-        |> Map.put(:fin, true)
-        |> Map.put(:fin_resp, fin_resp)
-        |> read_stream()
-
-      error ->
-        {error, %{buffer: <<>>, fin: true, fin_resp: nil}}
+    # A message over `:max_message_length` ends the stream with an error item.
+    # The prefix is checked here, as newer `GRPC.Message.get_message/1` does, and
+    # that function raises for it.
+    defp get_message(buffer) do
+      with :ok <- GRPC.Client.MessageLimit.check_prefix(buffer) do
+        GRPC.Message.get_message(buffer)
+      end
+    rescue
+      error in GRPC.RPCError -> {:error, error}
     end
-  end
 
-  defp parse_trailers(trailers) do
-    status = String.to_integer(trailers["grpc-status"])
+    defp deadline(nil), do: :infinity
+    defp deadline(:infinity), do: :infinity
 
-    if status == GRPC.Status.ok() do
-      :ok
-    else
-      rpc_error =
-        GRPC.RPCError.from_grpc_status_details_bin(%{
-          status: status,
-          message: trailers["grpc-message"],
-          encoded_details_bin: trailers["grpc-status-details-bin"]
-        })
+    defp deadline(timeout) when is_integer(timeout),
+      do: System.monotonic_time(:millisecond) + max(timeout, 0)
 
-      {:error, rpc_error}
+    defp receive_deadline(payload, opts) do
+      earlier_deadline(Map.get(payload, :deadline, :infinity), deadline(opts[:timeout]))
     end
-  end
 
-  defp get_compressor(%{"grpc-encoding" => encoding} = _headers, accepted_compressors) do
-    Enum.find(accepted_compressors, nil, fn c -> c.name() == encoding end)
-  end
+    defp earlier_deadline(:infinity, deadline), do: deadline
+    defp earlier_deadline(deadline, :infinity), do: deadline
+    defp earlier_deadline(left, right), do: min(left, right)
 
-  defp get_compressor(_headers, _accepted_compressors), do: nil
+    defp deadline_exceeded do
+      GRPC.Client.Telemetry.mark_rpc_failure(:after_dispatch, :deadline)
 
-  defp get_body(codec, body) do
-    if function_exported?(codec, :unpack_from_channel, 1) do
-      codec.unpack_from_channel(body)
-    else
-      body
+      {:error,
+       GRPC.RPCError.exception(
+         GRPC.Status.deadline_exceeded(),
+         "Deadline expired"
+       )}
+    end
+
+    defp connection_error(msg) do
+      GRPC.Client.Telemetry.mark_rpc_failure(:after_dispatch, :connection_unavailable)
+
+      {:error,
+       GRPC.RPCError.exception(
+         GRPC.Status.unavailable(),
+         "connection_error: #{inspect(msg)}"
+       )}
+    end
+
+    # Calls the connection process and turns a dead or missing one into
+    # `{:error, reason}`. The exit reason of a request call carries its headers, so
+    # it goes through `Adapter.redact/1` before it is kept. A call timeout still exits.
+    defp call_connection(nil, _fun), do: {:error, :disconnected}
+
+    defp call_connection(_conn_pid, fun) do
+      fun.()
+    catch
+      :exit, {:timeout, _} = reason ->
+        :erlang.raise(:exit, reason, __STACKTRACE__)
+
+      :exit, reason ->
+        case Adapter.redact(reason) do
+          {reason, {GenServer, :call, _}} -> {:error, reason}
+          reason -> {:error, reason}
+        end
+    end
+
+    defp put_request_error(stream, reason) do
+      GRPC.Client.Telemetry.mark_rpc_failure(:local_pre_send, :connection_unavailable)
+
+      error =
+        GRPC.RPCError.exception(
+          GRPC.Status.unavailable(),
+          "connection_error: #{inspect(reason)}"
+        )
+
+      GRPC.Client.Stream.put_payload(stream, :request_error, error)
+    end
+
+    defp parse_response(
+           %{response_mod: res_mod, codec: codec, accepted_compressors: accepted_compressors},
+           headers,
+           body,
+           trailers
+         ) do
+      with :ok <- parse_trailers(trailers),
+           compressor <- get_compressor(headers, accepted_compressors),
+           body <- get_body(codec, body),
+           :ok <- GRPC.Client.MessageLimit.check_prefix(body),
+           {:ok, msg, remaining} <- GRPC.Message.from_data(%{compressor: compressor}, body) do
+        {:ok, codec.decode(msg, res_mod), check_for_trailers(remaining, compressor)}
+      end
+    end
+
+    defp check_for_trailers(<<>>, _compressor), do: %{}
+
+    defp check_for_trailers(body, compressor) do
+      case GRPC.Message.from_data(%{compressor: compressor}, body) do
+        {:trailers, trailers, <<>>} -> trailers
+        _ -> %{}
+      end
+    end
+
+    defp update_stream_with_trailers(stream, trailers, return_headers?) do
+      trailers = GRPC.Transport.HTTP2.decode_headers(trailers)
+
+      case parse_trailers(trailers) do
+        :ok ->
+          fin_resp = if return_headers?, do: {:trailers, trailers}
+
+          stream
+          |> Map.put(:fin, true)
+          |> Map.put(:fin_resp, fin_resp)
+          |> read_stream()
+
+        error ->
+          {error, %{buffer: <<>>, fin: true, fin_resp: nil}}
+      end
+    end
+
+    defp parse_trailers(trailers) do
+      status = String.to_integer(trailers["grpc-status"])
+
+      if status == GRPC.Status.ok() do
+        :ok
+      else
+        rpc_error =
+          GRPC.RPCError.from_grpc_status_details_bin(%{
+            status: status,
+            message: trailers["grpc-message"],
+            encoded_details_bin: trailers["grpc-status-details-bin"]
+          })
+
+        GRPC.Client.Telemetry.mark_rpc_failure(:remote, nil)
+        {:error, rpc_error}
+      end
+    end
+
+    defp get_compressor(%{"grpc-encoding" => encoding} = _headers, accepted_compressors) do
+      Enum.find(accepted_compressors, nil, fn c -> c.name() == encoding end)
+    end
+
+    defp get_compressor(_headers, _accepted_compressors), do: nil
+
+    defp get_body(codec, body) do
+      if function_exported?(codec, :unpack_from_channel, 1) do
+        codec.unpack_from_channel(body)
+      else
+        body
+      end
     end
   end
 end

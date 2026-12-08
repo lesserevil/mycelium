@@ -4,8 +4,8 @@ defmodule Mycelium.CoreTest do
   import Ecto.Adapters.SQL.Sandbox, only: [start_owner!: 2, stop_owner: 1]
 
   alias Mycelium.Core
+  alias Mycelium.Core.Connection
   alias Mycelium.Core.Repo
-  alias Mycelium.Core.{Agent, Approval, Connection, Resource, User}
 
   setup do
     owner = start_owner!(Mycelium.Core.Repo, shared: false)

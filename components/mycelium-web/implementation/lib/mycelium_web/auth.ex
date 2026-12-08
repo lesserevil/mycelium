@@ -8,7 +8,6 @@ defmodule Mycelium.Web.Auth do
   capability re-authorizes each call, so the session is display state only.
   """
 
-  alias Mycelium.Web.Api
 
   @doc """
   Resolve an api_key secret through the management API: `{:ok, user_map}`

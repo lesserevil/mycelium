@@ -4,46 +4,72 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   # incoming messages from a connection. For each request, there will be
   # a process responsible for consuming its messages. At the end of a stream
   # this process will automatically be killed.
-
+  #
+  # ## Buffer draining
+  #
+  # A single HTTP/2 data frame may carry more than one complete gRPC message.
+  # Whenever a `:data` chunk arrives, the process concatenates it with any
+  # previously buffered bytes and then calls `drain_buffer/5` to decode *all*
+  # complete messages in one pass before returning control. Only the incomplete
+  # tail (if any) is kept in the buffer for the next chunk. This prevents
+  # consumers from blocking on `:get_response` when the data is already
+  # available inside the process.
+  #
   # TODO: Refactor the GenServer.call/3 occurrences on this module to produce
-  # telemetry events and log entries in case of failures
-
-  @typep accepted_types :: :data | :trailers | :headers | :error
-  @typep data_types :: binary() | Mint.Types.headers() | Mint.Types.error()
+  # telemetry events in case of failures
 
   @accepted_types [:data, :trailers, :headers, :error]
   @header_types [:headers, :trailers]
 
   use GenServer
 
-  @spec start_link(GRPC.Client.Stream.t(), send_headers_or_trailers? :: boolean()) ::
-          GenServer.on_start()
   def start_link(stream, send_headers_or_trailers?) do
     GenServer.start_link(__MODULE__, {stream, send_headers_or_trailers?})
   end
 
   @doc """
   Given a pid from this process, build an Elixir.Stream that will consume the accumulated
-  data inside this process
+  data inside this process.
+
+  `timeout` bounds how long the stream waits for each response. When it elapses
+  the stream emits `{:error, :deadline_exceeded}` and halts, rather than waiting
+  for a response that may never arrive — the connection process notifies this
+  process, so anything that stops it from doing so (a connection that goes down
+  without cleaning up, for instance) would otherwise block the caller forever.
+  Defaults to `:infinity` to keep the previous behaviour for callers that do not
+  ask for a deadline.
   """
-  @spec build_stream(pid(), produce_trailers? :: boolean) :: Enumerable.t()
-  def build_stream(pid, produce_trailers? \\ true) do
-    Stream.unfold(pid, fn pid ->
-      pid
-      |> GenServer.call(:get_response, :infinity)
-      |> process_response(produce_trailers?, pid)
+  def build_stream(pid, produce_trailers? \\ true, timeout \\ :infinity) do
+    Stream.unfold(pid, fn
+      :halt ->
+        nil
+
+      pid ->
+        pid
+        |> get_response(timeout)
+        |> process_response(produce_trailers?, pid, timeout)
     end)
   end
 
-  defp process_response(nil = _response, _produce_trailers, _pid), do: nil
-
-  defp process_response({:trailers, _trailers}, false = produce_trailers?, pid) do
-    pid
-    |> GenServer.call(:get_response, :infinity)
-    |> process_response(produce_trailers?, pid)
+  defp get_response(pid, timeout) do
+    GenServer.call(pid, :get_response, timeout)
+  catch
+    :exit, {:timeout, {GenServer, :call, _args}} -> :deadline_exceeded
   end
 
-  defp process_response(response, _produce_trailers, pid) do
+  defp process_response(nil = _response, _produce_trailers, _pid, _timeout), do: nil
+
+  defp process_response(:deadline_exceeded, _produce_trailers, _pid, _timeout) do
+    {{:error, :deadline_exceeded}, :halt}
+  end
+
+  defp process_response({:trailers, _trailers}, false = produce_trailers?, pid, timeout) do
+    pid
+    |> get_response(timeout)
+    |> process_response(produce_trailers?, pid, timeout)
+  end
+
+  defp process_response(response, _produce_trailers, pid, _timeout) do
     {response, pid}
   end
 
@@ -51,20 +77,27 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
   Cast a message to process to inform that the stream has finished
     once all messages are produced. This process will automatically
     be killed.
+
+  Returns `:ok`, or `{:error, reason}` when the stream response process
+  is no longer alive (e.g. the caller gave up on the request).
   """
-  @spec done(pid()) :: :ok
   def done(pid) do
-    :ok = GenServer.call(pid, {:consume_response, :done})
-    :ok
+    GenServer.call(pid, {:consume_response, :done})
+  catch
+    :exit, {reason, {GenServer, :call, _args}} -> {:error, reason}
   end
 
   @doc """
-  Consume an incoming data or trailers/headers
+  Consume an incoming data or trailers/headers.
+
+  Returns `:ok`, `:cancel` when the request should be reset because the
+  response is over the message size limit, or `{:error, reason}` when the stream
+  response process is no longer alive (e.g. the caller gave up on the request).
   """
-  @spec consume(pid(), type :: accepted_types, data :: data_types) :: :ok
   def consume(pid, type, data) when type in @accepted_types do
-    :ok = GenServer.call(pid, {:consume_response, {type, data}})
-    :ok
+    GenServer.call(pid, {:consume_response, {type, data}})
+  catch
+    :exit, {reason, {GenServer, :call, _args}} -> {:error, reason}
   end
 
   # Callbacks
@@ -78,7 +111,8 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       responses: :queue.new(),
       done: false,
       from: nil,
-      compressor: nil
+      compressor: nil,
+      failed: false
     }
 
     {:ok, state}
@@ -89,6 +123,12 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
     {:noreply, put_in(state[:from], from), {:continue, :produce_response}}
   end
 
+  # After a message over the size limit the rest of the body can't be framed
+  # any more, so it is dropped, and the connection process is told to cancel again.
+  def handle_call({:consume_response, {:data, _data}}, _from, %{failed: true} = state) do
+    {:reply, :cancel, state, {:continue, :produce_response}}
+  end
+
   def handle_call({:consume_response, {:data, data}}, _from, state) do
     %{
       buffer: buffer,
@@ -96,17 +136,30 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       responses: responses
     } = state
 
-    case GRPC.Message.get_message(buffer <> data, state.compressor) do
-      {{_, message}, rest} ->
-        # TODO add code here to handle compressor headers
-        response = codec.decode(message, res_mod)
-        new_responses = :queue.in({:ok, response}, responses)
-        new_state = %{state | buffer: rest, responses: new_responses}
+    # Concatenate once and fully drain all complete gRPC messages from the
+    # combined buffer in a single pass, avoiding repeated allocation and
+    # preventing consumers from blocking when multiple messages arrive in
+    # the same HTTP/2 data frame.
+    combined = buffer <> data
+
+    case drain_buffer(combined, state.compressor, codec, res_mod, responses) do
+      {new_buffer, new_responses} ->
+        new_state = %{state | buffer: new_buffer, responses: new_responses}
         {:reply, :ok, new_state, {:continue, :produce_response}}
 
-      _ ->
-        new_state = %{state | buffer: buffer <> data}
-        {:reply, :ok, new_state, {:continue, :produce_response}}
+      # The error ends the stream, and the reply `:cancel` asks the connection
+      # process to reset the request, so no more of the message is sent. It then
+      # sends nothing else for this request, so `done` is set here.
+      {:error, error, new_responses} ->
+        new_state = %{
+          state
+          | buffer: <<>>,
+            responses: :queue.in({:error, error}, new_responses),
+            failed: true,
+            done: true
+        }
+
+        {:reply, :cancel, new_state, {:continue, :produce_response}}
     end
   end
 
@@ -137,6 +190,11 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
       _any ->
         {:reply, :ok, state, {:continue, :produce_response}}
     end
+  end
+
+  # A late error does not replace a response that has ended.
+  def handle_call({:consume_response, {:error, _error}}, _from, %{done: true} = state) do
+    {:reply, :ok, state, {:continue, :produce_response}}
   end
 
   def handle_call(
@@ -173,6 +231,44 @@ defmodule GRPC.Client.Adapters.Mint.StreamResponseProcess do
         GenServer.reply(state.from, response)
         {:noreply, %{state | responses: rest, from: nil}}
     end
+  end
+
+  # Recursively decodes all complete gRPC messages from `buffer`, accumulating
+  # each decoded response into `responses_queue`. Recursion terminates when
+  # `GRPC.Message.get_message/2` can no longer extract a full message from the
+  # remaining bytes, at which point the leftover buffer and the populated queue
+  # are returned as `{remaining_buffer, updated_queue}`. A message over the size
+  # limit ends the pass with `{:error, error, updated_queue}`.
+  defp drain_buffer(buffer, compressor, codec, res_mod, responses_queue) do
+    case get_message(buffer, compressor) do
+      {:error, error} ->
+        {:error, error, responses_queue}
+
+      {{_, message}, rest} ->
+        # TODO: add code here to handle compressor headers
+        response = codec.decode(message, res_mod)
+
+        drain_buffer(
+          rest,
+          compressor,
+          codec,
+          res_mod,
+          :queue.in({:ok, response}, responses_queue)
+        )
+
+      _ ->
+        {buffer, responses_queue}
+    end
+  end
+
+  # The prefix is checked here, as newer `GRPC.Message.get_message/2` does, and
+  # that function raises for a message over `:max_message_length` or a gzip bomb.
+  defp get_message(buffer, compressor) do
+    with :ok <- GRPC.Client.MessageLimit.check_prefix(buffer) do
+      GRPC.Message.get_message(buffer, compressor)
+    end
+  rescue
+    error in GRPC.RPCError -> {:error, error}
   end
 
   defp get_headers_response(headers, type) do

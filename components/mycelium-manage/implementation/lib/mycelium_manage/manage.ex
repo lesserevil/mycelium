@@ -351,6 +351,7 @@ defmodule Mycelium.Manage do
       nil -> {:error, err(:not_found, "unknown agent")}
     end
   end
+  defp project_agent(user, id) when is_binary(id), do: project_agent(user, int_id(id))
 
   defp project_agent(_user, _id), do: {:error, err(:not_found, "unknown agent")}
 
@@ -385,6 +386,7 @@ defmodule Mycelium.Manage do
       nil -> {:error, err(:not_found, "unknown connection")}
     end
   end
+  defp project_active_connection(user, id) when is_binary(id), do: project_active_connection(user, int_id(id))
 
   defp project_active_connection(_user, _id), do: {:error, err(:not_found, "unknown connection")}
 
@@ -394,6 +396,7 @@ defmodule Mycelium.Manage do
       nil -> {:error, err(:not_found, "unknown user")}
     end
   end
+  defp project_user(user, id) when is_binary(id), do: project_user(user, int_id(id))
 
   defp project_user(_user, _id), do: {:error, err(:not_found, "unknown user")}
 
@@ -403,6 +406,7 @@ defmodule Mycelium.Manage do
       nil -> {:error, err(:not_found, "unknown resource")}
     end
   end
+  defp project_resource(user, id) when is_binary(id), do: project_resource(user, int_id(id))
 
   defp project_resource(_user, _id), do: {:error, err(:not_found, "unknown resource")}
 
@@ -412,6 +416,7 @@ defmodule Mycelium.Manage do
       nil -> {:error, err(:not_found, "unknown connection")}
     end
   end
+  defp project_connection(user, id) when is_binary(id), do: project_connection(user, int_id(id))
 
   defp project_connection(_user, _id), do: {:error, err(:not_found, "unknown connection")}
 
@@ -421,6 +426,7 @@ defmodule Mycelium.Manage do
       nil -> {:error, err(:not_found, "unknown approval")}
     end
   end
+  defp project_approval(user, id) when is_binary(id), do: project_approval(user, int_id(id))
 
   defp project_approval(_user, _id), do: {:error, err(:not_found, "unknown approval")}
 

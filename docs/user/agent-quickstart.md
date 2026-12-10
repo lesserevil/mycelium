@@ -92,7 +92,7 @@ make walkthrough
 #   DEMO project=demo-<n> connection=<id>
 #   DEMO verify the agent's desired state:
 #   DEMO   curl -sS -X POST -H 'Content-Type: application/json' \
-#     -d '{"sandbox":"mycelium-agent-<id>"}' http://127.0.0.1:4000/mycelium/v1/poll
+#     -d '{"sandbox":"mycelium-a-<id>"}' http://127.0.0.1:4000/mycelium/v1/poll
 ```
 
 `make walkthrough` boots the service (it stays running), provisions one agent
@@ -106,7 +106,7 @@ assignment. Verify:
 
 ```console
 curl -sS -X POST -H 'Content-Type: application/json' \
-  -d '{"sandbox":"mycelium-agent-<id>"}' http://127.0.0.1:4000/mycelium/v1/poll
+  -d '{"sandbox":"mycelium-a-<id>"}' http://127.0.0.1:4000/mycelium/v1/poll
 # expected: {"assignments":[{"address":"tc…","connection":<id>,"role":"dial"}]}
 ```
 
@@ -125,7 +125,7 @@ remove the demo sandboxes:
 
 ```console
 make stop
-openshell sandbox delete mycelium-agent-<id> mycelium-resource-<id>
+openshell sandbox delete mycelium-a-<id> mycelium-r-<id>
 ```
 
 `make stop` terminates the walkthrough VM, so make reports the job as failed

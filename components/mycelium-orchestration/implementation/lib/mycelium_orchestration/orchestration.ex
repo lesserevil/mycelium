@@ -73,10 +73,11 @@ defmodule Mycelium.Orchestration do
     end
   end
 
-  # The gateway accepts a requested name; Mycelium owns the namespace so the
-  # supervisor can be told its identity before the first poll.
-  defp gateway_name_request(sandbox),
-    do: "mycelium-#{sandbox.subject_type}-#{sandbox.subject_id}"
+  # The gateway caps sandbox names at 19 characters; the old
+  # mycelium-<subject_type>-<id> form crossed that at two-digit ids, so the
+  # namespace is mycelium-<a|r>-<id>.
+  defp gateway_name_request(%Sandbox{subject_type: :agent, subject_id: id}), do: "mycelium-a-#{id}"
+  defp gateway_name_request(%Sandbox{subject_type: :resource, subject_id: id}), do: "mycelium-r-#{id}"
 
   defp mycelium_endpoint do
     case Application.get_env(:mycelium_orchestration, :mycelium_endpoint) do

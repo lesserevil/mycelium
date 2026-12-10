@@ -120,4 +120,35 @@ defmodule Mycelium.Service.ManageHTTPTest do
                "state" => "revoked"
              }).status
   end
+
+  test "a path-param id (decimal string) decides an approval over HTTP" do
+    project = project!("http-decide")
+    {:ok, owner1} = Core.add_user(project, %{"forge_login" => "owner-1"})
+    key1 = user_credential!(owner1)
+    {:ok, owner2} = Core.add_user(project, %{"forge_login" => "owner-2", "approved_by_user_id" => owner1.id})
+    key2 = user_credential!(owner2)
+    {:ok, agent_a} = Core.add_agent(project, owner1, %{"name" => "a1"})
+    {:ok, agent_b} = Core.add_agent(project, owner2, %{"name" => "b1"})
+
+    conn =
+      call("post", "/mycelium/v1/manage/connections", key1, %{
+        "source_id" => agent_a.id,
+        "destination" => %{"type" => "agent", "id" => agent_b.id},
+        "protocol" => "stdio"
+      })
+
+    assert conn.status == 202
+    assert %{"approval_id" => approval_id, "outcome" => "queued"} = Jason.decode!(conn.resp_body)
+
+    # The id arrives from the path as a string; the destination owner decides.
+    conn = call("post", "/mycelium/v1/manage/approvals/#{approval_id}/decide", key2, %{"decision" => "approve"})
+    assert conn.status == 200
+    assert %{"ok" => true} = Jason.decode!(conn.resp_body)
+  end
+
+  defp user_credential!(user) do
+    key = "key-#{user.forge_login}-#{System.unique_integer([:positive])}"
+    {:ok, _} = Core.add_credential(user, %{"kind" => :api_key, "material" => key})
+    key
+  end
 end

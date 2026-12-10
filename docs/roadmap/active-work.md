@@ -44,7 +44,7 @@ queue item or let `docs/roadmap/` become a plan archive.
   - [ ] Live end-to-end test: a client in the agent sandbox reaches the
         resource's port through the tailcat tunnel.
 
-### [ ] AGENT-002 — Agent↔agent connections and the approval flow
+### [x] AGENT-002 — Agent↔agent connections and the approval flow
 
 - **Owner:** mycelium-core / mycelium-orchestration
 - **Direction:** Wire the trust model's agent→agent path end to end: same-owner
@@ -53,13 +53,19 @@ queue item or let `docs/roadmap/` become a plan archive.
 - **Conclusion:** State the evidence-backed implementation boundary.
 - **Depends on:** none
 - **Implementation:**
-  - [ ] Approval surface for pending cross-user connections.
-  - [ ] Desired-state and custody for agent↔agent pairs.
+  - [x] Approval surface for pending cross-user connections (the manage
+        approvals.list/decide surface under the destination-owner rule —
+        existed in specs and code; proven live, see evidence).
+  - [x] Desired-state and custody for agent↔agent pairs (orchestration's
+        assignment computation is destination-type-generic; now covered by the
+        new agent-to-agent handshake test in orchestration_test.exs).
 - **Evidence:**
-  - [ ] Live test: cross-user connection requires destination-owner approval;
-        same-owner connects immediately.
+  - [x] Live test over the running service's HTTP API: alice→bob cross-user
+        connection queued (202); alice's decide refused (422 "must be the
+        destination agent's owner"); bob's approve (200) activated the
+        connection; the same-owner a1→a1b connection was 201 auto-active.
 
-### [ ] API-003 — User-facing management surface
+### [x] API-003 — User-facing management surface
 
 - **Owner:** mycelium-manage / mycelium-web / mycelium-service
 - **Direction:** A web admin UI (user direction: Phoenix LiveView) so the
@@ -76,17 +82,33 @@ queue item or let `docs/roadmap/` become a plan archive.
   connections, approvals using only manage operations. Deletes and
   attribute-editing need new core mutations — queue item CORE-001.
 - **Depends on:** none
-- **Next action:** Land the wired-through-API UI and the HTTP adapter
-  evidence, then close out with the live walkthrough.
+- **Next action:** closed — evidence below.
 - **Implementation:**
   - [x] Author + lock the component specs (manage/web/service).
   - [x] Generate and build the components.
   - [x] Login (api_key → session), dashboard, approvals, connections pages.
   - [x] Create flows for agents, users, resources, connections.
+  - [x] Defect (found live): manage id-taking operations accept only integer
+        ids, so approvals.decide (and every other path-param operation) 404s
+        over HTTP while the UI socket path works. Fixed in the manage
+        capability (ids accept integer or decimal string; interface + tests
+        updated; manage 14 / service 12 tests green) — the HTTP adapter stays
+        a pure forwarder.
+  - [x] Defect (found live): gateway sandbox names (`mycelium-resource-<id>`)
+        exceed the gateway's 19-character name limit once ids reach two
+        digits, failing ensure_sandbox. Namespace shortened to
+        `mycelium-<a|r>-<id>` in mycelium-orchestration; docs and demo script
+        updated; live walkthrough completed with the new names.
 - **Evidence:**
-  - [ ] Approval queue operable over HTTP (decide an approval from the UI).
-  - [ ] Live check: a non-owner cannot decide another user's queued
-        connection approval; an approved user sees only their project's data.
+  - [x] Approval queue operable over HTTP (decide an approval from the UI):
+        approval 184 decided over HTTP by the destination owner (200 →
+        connection active); approval 185 decided by clicking Approve in the
+        admin UI as bob ("Approval decided."; connection 316 active, confirmed
+        over HTTP).
+  - [x] Live check: a non-owner cannot decide another user's queued
+        connection approval; an approved user sees only their project's data —
+        alice (wrong owner) → 422 "must be the destination agent's owner";
+        carol (other project) → 404 and empty agents.list.
 
 Check the parent only after every required subtask and evidence item passes. Add the
 release-visible outcome to `CHANGELOG.md`; Git preserves prior queue states.

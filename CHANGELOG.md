@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fixed live-found defects in the management surface: manage id params now
+  accept decimal strings (HTTP path params) so every id-taking operation works
+  over HTTP, and gateway sandbox names were shortened to
+  `mycelium-<a|r>-<id>` to fit the gateway's 19-character limit.
+- Proven live: the cross-user approval flow (queue → wrong-owner refusal →
+  destination-owner approval → active connection, over HTTP and from the admin
+  UI), same-owner auto-activation, project scoping, and the agent↔resource
+  walkthrough handshake on a real gateway.
+
 - Agent-and-container sandbox manager on NVIDIA OpenShell: gRPC SDK for the
   gateway (mTLS), Postgres domain with the trust rules (approved users, implicit
   agent trust, policy-gated resources, cross-user agent approval), orchestration

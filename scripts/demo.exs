@@ -56,5 +56,5 @@ IO.puts("DEMO within a few seconds the resource's supervisor checks in a tailcat
 IO.puts("DEMO verify the agent's desired state:")
 IO.puts(
   "DEMO   curl -sS -X POST -H 'Content-Type: application/json' " <>
-    "-d '{\"sandbox\":\"mycelium-agent-#{agent.id}\"}' http://127.0.0.1:4000/mycelium/v1/poll"
+    "-d '{\"sandbox\":\"mycelium-a-#{agent.id}\"}' http://127.0.0.1:4000/mycelium/v1/poll"
 )

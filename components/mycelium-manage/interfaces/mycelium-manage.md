@@ -27,7 +27,10 @@ these operations — nothing more.
   ignored (pass `nil`).
 - `operation` — one of the strings below. Unknown operations return
   `:invalid`.
-- `params` — string-keyed map.
+- `params` — string-keyed map. Identifier params (`id`, `source_id`, destination
+  `id`) accept an integer or a decimal string — HTTP path segments are strings,
+  and the capability owns that normalization so every transport forwards
+  unchanged.
 - Returns `{:ok, string_keyed_map}` or
   `{:error, %{code: :unauthorized | :not_found | :refused | :invalid,
   message: binary}}`.

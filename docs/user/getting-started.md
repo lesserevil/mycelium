@@ -177,13 +177,13 @@ address, and the agent's desired state gains the matching dial assignment:
 
 ```console
 curl -sS -X POST -H 'Content-Type: application/json' \
-  -d '{"sandbox":"mycelium-agent-<id>"}' http://127.0.0.1:4000/mycelium/v1/poll
+  -d '{"sandbox":"mycelium-a-<id>"}' http://127.0.0.1:4000/mycelium/v1/poll
 # {"assignments":[{"address":"tc…","connection":<id>,"role":"dial"}]}
 ```
 
 The connection's custody is durable: `Mycelium.Core.Connection.tailcat` holds
 the destination address. Delete the demo sandboxes with
-`openshell sandbox delete mycelium-resource-<id> mycelium-agent-<id>` when done.
+`openshell sandbox delete mycelium-r-<id> mycelium-a-<id>` when done.
 
 ## The supervisor protocol
 

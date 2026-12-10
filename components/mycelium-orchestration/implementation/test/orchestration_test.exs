@@ -221,6 +221,34 @@ defmodule Mycelium.OrchestrationTest do
     assert id == connection.id
   end
 
+  test "agent-to-agent handshake serves the destination agent sandbox" do
+    project = project!()
+    user = bootstrap_user!(project)
+    source = agent!(project, user, "main")
+    source_sandbox = agent_sandbox!(project, source)
+    peer = agent!(project, user, "peer")
+    peer_sandbox = agent_sandbox!(project, peer)
+
+    client = fake_client(%{})
+    {:ok, connection, :auto} = Core.connect(source, peer, "a2a")
+    {:ok, _} = Orchestration.open_connection(client, connection)
+
+    # The destination AGENT sandbox gets the serve assignment, checks in,
+    # and the source then sees the dial.
+    {:ok, [%{"role" => "serve", "connection" => id}]} =
+      Orchestration.pending_assignments(peer_sandbox)
+
+    assert id == connection.id
+
+    {:ok, with_custody} =
+      Orchestration.register_check_in(peer_sandbox, :serve, "tcAGT", connection: connection.id)
+
+    assert with_custody.tailcat == %{"destination_address" => "tcAGT"}
+
+    {:ok, [%{"role" => "dial", "connection" => id, "address" => "tcAGT"}]} =
+      Orchestration.pending_assignments(source_sandbox)
+  end
+
   test "open_connection refuses non-active connections" do
     project = project!()
     user1 = bootstrap_user!(project)

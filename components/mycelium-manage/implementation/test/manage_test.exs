@@ -177,6 +177,29 @@ defmodule Mycelium.ManageTest do
              Manage.call(key1, "connections.state", %{"id" => connection_id(key1), "state" => "revoked"})
   end
 
+  test "id params accept decimal strings (HTTP path params) and reject garbage" do
+    project = project!("string-ids")
+    {owner1, key1} = user!(project, "owner-1")
+    {owner2, key2} = user!(project, "owner-2", approved_by: owner1)
+    agent_a1 = agent!(project, owner1, "a1")
+    agent_b = agent!(project, owner2, "b1")
+
+    assert {:ok, %{"outcome" => "queued", "approval_id" => approval_id}} =
+             Manage.call(key1, "connections.create", %{
+               "source_id" => agent_a1.id,
+               "destination" => %{"type" => "agent", "id" => agent_b.id},
+               "protocol" => "stdio"
+             })
+
+    # The destination owner decides with the id as a decimal string.
+    assert {:ok, %{"ok" => true}} =
+             Manage.call(key2, "approvals.decide", %{"id" => Integer.to_string(approval_id), "decision" => "approve"})
+
+    # A non-numeric string id is not_found, not a crash.
+    assert {:error, %{code: :not_found}} =
+             Manage.call(key1, "approvals.decide", %{"id" => "nope", "decision" => "approve"})
+  end
+
   defp connection_id(key) do
     {:ok, %{"connections" => [%{"id" => id, "state" => "active"} | _]}} =
       Manage.call(key, "connections.list", %{})

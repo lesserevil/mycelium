@@ -212,8 +212,10 @@ defmodule Mycelium.OrchestrationTest do
 
     assert again.tailcat == %{"destination_address" => "tcABC"}
 
-    # Destination's serve assignment is satisfied; source sees the dial.
-    {:ok, []} = Orchestration.pending_assignments(destination_sandbox)
+    # Destination's serve assignment persists while the connection is active
+    # (the listener stays up for dialers); source sees the dial.
+    {:ok, [%{"role" => "serve", "connection" => id}]} =
+      Orchestration.pending_assignments(destination_sandbox)
 
     {:ok, [%{"role" => "dial", "connection" => id, "address" => "tcABC"}]} =
       Orchestration.pending_assignments(source_sandbox)

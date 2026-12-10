@@ -170,9 +170,12 @@ defmodule Mycelium.Orchestration do
 
   @doc """
   Returns the full desired assignment state for a sandbox: `serve` for each
-  active connection this sandbox is the destination of that has no custody
-  address yet, and `dial` for each active connection this sandbox is the
-  source of whose destination address is known.
+  active connection this sandbox is the destination of, and `dial` for each
+  active connection this sandbox is the source of whose destination address
+  is known. The serve assignment persists while the connection is active —
+  custody presence satisfies it for the check-in, but the listener must stay
+  up for dialers, so it remains in the desired state (the supervisor
+  reconciles idempotently by connection id).
   """
   @spec pending_assignments(Sandbox.t() | integer()) ::
           {:ok, [map()]} | {:error, term()}
@@ -204,7 +207,7 @@ defmodule Mycelium.Orchestration do
     address = custody_address(tailcat)
 
     cond do
-      serves? and is_nil(address) ->
+      serves? ->
         [with_port(%{"role" => "serve", "connection" => id}, port)]
 
       sources? and is_binary(address) ->

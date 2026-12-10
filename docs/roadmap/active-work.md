@@ -27,22 +27,41 @@ queue item or let `docs/roadmap/` become a plan archive.
 
 ## P0
 
-### [ ] CONN-001 — Connection ports over tailcat
+### [x] CONN-001 — Connection ports over tailcat
 
 - **Owner:** mycelium-orchestration / mycelium-service
 - **Direction:** Turn the stdio-pipe tunnels of 0.1 into usable service
   connections: a resource sandbox serves a port (`tailcat serve <port>`), the
   agent's supervisor forwards it (`tailcat <addr> <port>`), and the connection
   row records the port so the desired state carries it.
-- **Conclusion:** State the evidence-backed implementation boundary.
+- **Conclusion:** Landed and proven live. The connection row records an
+  optional destination service port (1–65535, nil keeps the 0.1 stdio-pipe
+  behavior); the port rides in both desired-state assignments; the reference
+  supervisor serves it (`tailcat serve <port>`) and forwards it (a local
+  listener bridged per-connection into a `tailcat <addr> <port>` client —
+  tailcat's client mode is stdin/stdout, so the bridge needs socat, now in
+  the image). Two tunnel-path defects the live proof exposed were fixed at
+  their owners: the sandbox policy never allowed the DERP relay data path
+  (relay addresses come back as raw IPs, so they are now allowlisted by IP
+  in the reference policy), and pending_assignments dropped the serve
+  assignment once custody was recorded, so the supervisor tore its own
+  listener down right after check-in — the serve assignment now persists
+  while the connection is active. Boundary: DERP relay IPs are pinned in
+  the reference policy (observed from the tailcat.dev derpmap; they can
+  change upstream); tunnels are DERP-relayed only.
 - **Depends on:** none (0.1 stdio tunnels are live end to end)
 - **Implementation:**
-  - [ ] Extend the connection schema and desired-state payloads with the port.
-  - [ ] Extend the reference supervisor to serve/forward ports.
-  - [ ] Prove a real protocol (postgres) through the tunnel.
+  - [x] Extend the connection schema and desired-state payloads with the port.
+  - [x] Extend the reference supervisor to serve/forward ports.
+  - [x] Prove a real protocol (postgres) through the tunnel.
 - **Evidence:**
-  - [ ] Live end-to-end test: a client in the agent sandbox reaches the
-        resource's port through the tailcat tunnel.
+  - [x] Live end-to-end test on the real gateway: connection 335 (port
+        5432) against the pg-demo image variant; the resource sandbox's
+        `tailcat serve 5432` checked in its address, the agent's desired
+        state carried `{"address":"tc…","port":5432,"role":"dial"}`, and a
+        postgres startup packet sent from the agent sandbox (socat bridge →
+        tailcat → DERP → serve → local postgres) received PostgreSQL's
+        AuthenticationOk (`R \0 \0 \0 \b \0`) back through the tunnel.
 
 ### [x] AGENT-002 — Agent↔agent connections and the approval flow
 

@@ -150,8 +150,9 @@ function in this Component SHALL block domain queries on gateway state.
 ### Requirement: Connection activation is a two-sided handshake
 
 `open_connection/1` SHALL drive an approved connection to a live tailcat
-path by: scheduling a `serve` assignment for the destination sandbox,
-recording the destination's check-in address in the connection row, and
+path by: scheduling a `serve` assignment for the destination sandbox
+(the assignment persists while the connection is active, so the checked-in
+listener stays up for dialers), recording the destination's check-in address in the connection row, and
 scheduling a `dial` assignment carrying that address for the source sandbox.
 Assignments for a port connection SHALL also carry the connection's port:
 the destination's supervisor serves that port (`tailcat serve <port>`) and

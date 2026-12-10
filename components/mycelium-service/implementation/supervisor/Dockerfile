@@ -1,7 +1,7 @@
 # Mycelium agent/resource base image (reference build).
 #
 # Image contract (components/mycelium-service/component.md): allowlisted
-# images MUST provide tailcat, curl, and jq on PATH, the supervisor at
+# images MUST provide tailcat, curl, jq, socat on PATH, the supervisor at
 # /usr/local/bin/mycelium-supervisor, and the sandbox policy at
 # /etc/openshell/policy.yaml. The policy allows the supervisor's curl to
 # reach the Mycelium endpoint on the gateway host (host.openshell.internal)
@@ -11,7 +11,7 @@
 FROM ubuntu:24.04
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends curl jq ca-certificates \
+  && apt-get install -y --no-install-recommends curl jq socat ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 
 ADD https://github.com/tailscale/tailcat/releases/download/v0.8.0/tailcat_0.8.0_linux_amd64.tar.gz /tmp/tailcat.tar.gz

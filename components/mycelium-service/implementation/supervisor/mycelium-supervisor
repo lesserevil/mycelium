@@ -51,10 +51,12 @@ poll_desired() {
 
 start_serve() { # connection_id port("-")
   local id=$1 port=$2 out="$STATE_DIR/serve-$id" address="" n
+  # tailcat exits when its stdin reaches EOF, and the sandbox closes the
+  # supervisor's stdin after launch — hold it open so the listener lives.
   if [ "$port" = "-" ]; then
-    tailcat >"$out" 2>&1 &
+    sleep infinity | tailcat >"$out" 2>&1 &
   else
-    tailcat serve "$port" >"$out" 2>&1 &
+    sleep infinity | tailcat serve "$port" >"$out" 2>&1 &
   fi
   echo $! >"$STATE_DIR/serve-pid-$id"
   # tailcat needs a moment to bootstrap through DERP before printing its
@@ -79,8 +81,12 @@ start_dial() { # connection_id address port("-")
     # Hold stdin open (sleep never writes or EOFs) so the tunnel stays up.
     sleep infinity | tailcat "$address" >/dev/null 2>&1 &
   else
-    # Port mode serves a local listener; the process stays up on its own.
-    tailcat "$address" "$port" >/dev/null 2>&1 &
+    # Port mode: listen locally on the connection's port and bridge each
+    # accepted connection to a tailcat client piped to the remote port.
+    # (tailcat's client mode pipes stdin/stdout to the remote port, so the
+    # local endpoint needs the listener bridge; socat ships in the image.)
+    socat "TCP-LISTEN:$port,reuseaddr,fork" \
+      EXEC:"tailcat $address $port" >/dev/null 2>&1 &
   fi
   echo $! >"$STATE_DIR/dial-pid-$id"
 }

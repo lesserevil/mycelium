@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Demo-postgres variant of the Mycelium base image: start a throwaway
+# postgres on 127.0.0.1:5432, then hand off to the real supervisor. This is
+# CONN-001's live-evidence vehicle — a real protocol (postgres) served on
+# the connection's port — not part of the image contract.
+set -eu
+
+export PATH="$PATH:/usr/lib/postgresql/16/bin"
+PGDATA=/tmp/pgdata
+
+if [ ! -s "$PGDATA/PG_VERSION" ]; then
+  initdb -D "$PGDATA" -U postgres --auth=trust >/dev/null
+fi
+pg_ctl -D "$PGDATA" -o "-c listen_addresses=127.0.0.1 -p 5432 -c unix_socket_directories=/tmp" -w start >/dev/null
+
+exec /usr/local/bin/mycelium-supervisor.real

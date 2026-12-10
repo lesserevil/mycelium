@@ -125,7 +125,8 @@ operations outside the browser (`Authorization: Bearer <key>` against
 
 ## Build the sandbox image
 
-Every allowlisted image must provide `tailcat`, `curl`, and `jq` on PATH, the
+Every allowlisted image must provide `tailcat`, `curl`, `jq`, and `socat` on
+PATH, the
 supervisor at `/usr/local/bin/mycelium-supervisor`, and the sandbox policy at
 `/etc/openshell/policy.yaml`. The reference build does all of this:
 

@@ -27,9 +27,11 @@ network_policies:
       - path: /usr/bin/curl
 
   # tailcat fetches its DERP map over HTTPS, then relays tunnels through the
-  # DERP relays (*.ipn.dev) over HTTPS. tls: skip — tailcat terminates TLS
+  # DERP relays over HTTPS. tls: skip — tailcat terminates TLS
   # itself (WireGuard over DERP). UDP hole-punching cannot leave the mediated
-  # sandbox, so tunnels run DERP-relayed.
+  # sandbox, so tunnels run DERP-relayed. The derpmap handed out by
+  # tailcat.dev carries raw relay addresses, so the relay endpoints are
+  # allowlisted by IP, not by name.
   tailcat_derpmap:
     endpoints:
       - host: tailcat.dev
@@ -41,6 +43,20 @@ network_policies:
   tailcat_derp:
     endpoints:
       - host: "*.ipn.dev"
+        port: 443
+        tls: skip
+      # DERP relay addresses observed from the tailcat.dev derpmap (IPv6
+      # relays are unreachable from an IPv4-only sandbox route state).
+      - host: 199.38.181.166
+        port: 443
+        tls: skip
+      - host: 185.178.202.197
+        port: 443
+        tls: skip
+      - host: 208.111.39.38
+        port: 443
+        tls: skip
+      - host: 172.238.7.124
         port: 443
         tls: skip
     binaries:

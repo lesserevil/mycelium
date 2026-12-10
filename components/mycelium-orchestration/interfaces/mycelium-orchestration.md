@@ -45,15 +45,17 @@ inside the `Mycelium.Orchestration` namespace.
   `{:ok, assignment}` or `{:error, reason}`.
 - `pending_assignments/1` — `pending_assignments(sandbox)` returns the dial
   assignments the supervisor should act on:
-  `{:ok, [%{"connection" => id, "role" => "dial", "address" => addr}]}`.
+  `{:ok, [%{"connection" => id, "role" => "dial", "address" => addr}]}`;
+  assignments for a port connection also carry the connection's `port`.
 
 ### Supervisor protocol payloads (owned here, hosted by the service component)
 
 - check-in body: `{"sandbox": <gateway sandbox name>, "role": "serve",
   "connection": <id>, "address": <tailcat address>}`
 - poll body: `{"assignments": [{"role": "serve" | "dial", "connection": <id>,
-  ("address": <tailcat address>)}]}` — the full desired state for that
-  sandbox; the supervisor reconciles against it.
+  ("address": <tailcat address>), ("port": <destination service port>)}]}` —
+  the full desired state for that sandbox; the supervisor reconciles against
+  it. The port is present exactly when the connection records one.
 
 ## Non-goals for 0.1.0
 

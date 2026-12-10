@@ -182,9 +182,11 @@ The reference supervisor under `supervisor/` SHALL: poll on an interval,
 start one `tailcat` listener per serve assignment and check in its address,
 dial each dial assignment, tear down listeners and tunnels when their
 assignments disappear, and exit non-zero when the endpoint is unreachable
-for a sustained period. Port-level serving is a stated 0.1 limitation:
-tunnels are stdio pipes; connection ports arrive with a later connection
-extension.
+for a sustained period. A serve assignment that carries a `port` SHALL run
+`tailcat serve <port>` so the destination service is published through the
+interconnect; the matching dial assignment SHALL run `tailcat <address>
+<port>` so the source sandbox reaches the destination service at
+`localhost:<port>`. Portless assignments keep the 0.1 stdio-pipe behavior.
 
 #### Scenario: Supervisor reconciles a revoked connection
 
@@ -230,7 +232,7 @@ operation in the manage capability, not adapter code.
 
 ## Non-goals for 0.1.0
 
-Gateway sandbox stop/start/exec, connection ports, and multi-replica
-deployments. (User-facing management APIs and the approval workflows UI
-are now in scope: the management API here, and the `mycelium-web`
-Component hosted here.)
+Gateway sandbox stop/start/exec and multi-replica deployments. (User-facing
+management APIs, the approval workflows UI, and connection ports are now in
+scope: the management API here, the `mycelium-web` Component hosted here, and
+port-level serving in the supervisor.)

@@ -11,6 +11,8 @@ defmodule Mycelium.Core.Connection do
     field :destination_id, :integer
     field :protocol, :string
     field :state, Ecto.Enum, values: [:requested, :active, :revoked, :closed]
+    # Optional destination service port; nil means a plain stdio tunnel.
+    field :port, :integer
     # tailcat custody: the bearer address and its scope, per connection.
     field :tailcat, :map
 
@@ -24,9 +26,10 @@ defmodule Mycelium.Core.Connection do
   def changeset(connection, attrs) do
     connection
     |> cast(attrs, [:destination_type, :destination_id, :protocol, :state, :tailcat,
-                    :project_id, :source_agent_id, :approved_by_user_id])
+                    :port, :project_id, :source_agent_id, :approved_by_user_id])
     |> validate_required([:destination_type, :destination_id, :protocol, :state,
                           :project_id, :source_agent_id])
+    |> validate_number(:port, greater_than_or_equal_to: 1, less_than_or_equal_to: 65_535)
     |> foreign_key_constraint(:project_id)
     |> foreign_key_constraint(:source_agent_id)
   end

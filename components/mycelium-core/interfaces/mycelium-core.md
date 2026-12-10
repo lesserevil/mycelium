@@ -40,10 +40,12 @@ follow the component specification's requirements; `Sandbox.subject_type` is
   otherwise records a pending `add_resource` approval
   (`{:ok, approval, :queued}`). Rejects requests from agents whose owner is
   not approved.
-- `connect/3` — `connect(from_agent, to_subject, protocol)` applies the three
-  connection rules: auto-activates (`{:ok, connection, :auto}`) or queues a
-  `connect_agents` approval for the destination agent's owner
-  (`{:ok, approval, :queued}`).
+- `connect/4` — `connect(from_agent, to_subject, protocol, port \\ nil)`
+  applies the three connection rules and records the optional destination
+  service port on the connection row; auto-activates
+  (`{:ok, connection, :auto}`) or queues a `connect_agents` approval for the
+  destination agent's owner (`{:ok, approval, :queued}`). `connect/3` is the
+  portless form.
 - `decide_approval/3` — `decide_approval(approval, decider, :approved |
   :denied)` applies the decision exactly once (second decision on a
   decided approval is rejected); approving a queued `connect_agents`

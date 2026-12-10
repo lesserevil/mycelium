@@ -170,7 +170,8 @@ user's identity), scoped to the logged-in user's project:
   outcome the API returned — the resource created by policy or an
   `add_resource` approval queued.
 - **Connections** — a create form (source agent, destination agent or
-  resource, protocol) posting to the connections create endpoint; the UI
+  resource, protocol, optional port) posting to the connections create
+  endpoint; the UI
   SHALL show whether the connection auto-activated or queued a
   `connect_agents` approval for the destination owner.
 

@@ -200,6 +200,32 @@ defmodule Mycelium.ManageTest do
              Manage.call(key1, "approvals.decide", %{"id" => "nope", "decision" => "approve"})
   end
 
+  test "connections.create accepts a port and lists it; invalid ports are invalid" do
+    project = project!("ports")
+    {user, key} = user!(project, "port-user")
+    agent_a = agent!(project, user, "a")
+    agent_b = agent!(project, user, "b")
+
+    {:ok, %{"connection" => %{"id" => id}, "outcome" => "auto"}} =
+      Manage.call(key, "connections.create", %{
+        "source_id" => agent_a.id,
+        "destination" => %{"type" => "agent", "id" => agent_b.id},
+        "protocol" => "stdio",
+        "port" => 5432
+      })
+
+    assert {:ok, %{"connections" => [%{"id" => ^id, "port" => 5432}]}} =
+             Manage.call(key, "connections.list", %{})
+
+    assert {:error, %{code: :invalid}} =
+             Manage.call(key, "connections.create", %{
+               "source_id" => agent_a.id,
+               "destination" => %{"type" => "agent", "id" => agent_b.id},
+               "protocol" => "stdio",
+               "port" => "70000"
+             })
+  end
+
   defp connection_id(key) do
     {:ok, %{"connections" => [%{"id" => id, "state" => "active"} | _]}} =
       Manage.call(key, "connections.list", %{})

@@ -114,7 +114,9 @@ where this specification states otherwise.
 
 A Connection SHALL record a source Agent and a destination that is either an
 Agent or a Resource, the protocol carried (a2a for agent-to-agent; the
-resource's protocol otherwise), and the tailcat custody. Approval SHALL be
+resource's protocol otherwise), an optional destination service `port`
+(validated 1–65535; a connection without a port is a plain stdio tunnel),
+and the tailcat custody. Approval SHALL be
 decided exactly by the destination kind and ownership:
 
 - Agent to Resource: auto-approved.

@@ -120,8 +120,9 @@ defmodule Mycelium.Manage do
 
   defp dispatch(user, "connections.create", params) do
     with {:ok, source} <- project_agent(user, params["source_id"]),
-         {:ok, destination} <- project_destination(user, params["destination"]) do
-      case Core.connect(source, destination, params["protocol"]) do
+         {:ok, destination} <- project_destination(user, params["destination"]),
+         {:ok, port} <- connection_port(params["port"]) do
+      case Core.connect(source, destination, params["protocol"], port) do
         {:ok, connection, :auto} ->
           {:ok, %{"connection" => %{"id" => connection.id, "state" => to_string(connection.state)},
                   "outcome" => "auto"}}
@@ -301,6 +302,7 @@ defmodule Mycelium.Manage do
       %{"id" => connection.id, "source" => connection.source_agent.name,
         "destination_type" => to_string(connection.destination_type),
         "destination_id" => connection.destination_id, "protocol" => connection.protocol,
+        "port" => connection.port,
         "state" => to_string(connection.state), "tailcat" => connection.tailcat}
     end)
   end
@@ -429,6 +431,17 @@ defmodule Mycelium.Manage do
   defp project_approval(user, id) when is_binary(id), do: project_approval(user, int_id(id))
 
   defp project_approval(_user, _id), do: {:error, err(:not_found, "unknown approval")}
+
+  # A connection's destination service port is optional; when present it must
+  # be a valid TCP port. Accepts integers and decimal strings.
+  defp connection_port(nil), do: {:ok, nil}
+
+  defp connection_port(port) do
+    case Integer.parse(to_string(port)) do
+      {int, ""} when int in 1..65_535 -> {:ok, int}
+      _ -> {:error, err(:invalid, "port must be an integer between 1 and 65535")}
+    end
+  end
 
   # -- authentication ---------------------------------------------------------
 

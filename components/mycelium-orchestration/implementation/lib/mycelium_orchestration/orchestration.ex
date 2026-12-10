@@ -194,7 +194,8 @@ defmodule Mycelium.Orchestration do
            source_agent_id: source_id,
            destination_type: type,
            destination_id: dest_id,
-           tailcat: tailcat
+           tailcat: tailcat,
+           port: port
          },
          %Sandbox{subject_type: st, subject_id: sid}
        ) do
@@ -203,11 +204,19 @@ defmodule Mycelium.Orchestration do
     address = custody_address(tailcat)
 
     cond do
-      serves? and is_nil(address) -> [%{"role" => "serve", "connection" => id}]
-      sources? and is_binary(address) -> [%{"role" => "dial", "connection" => id, "address" => address}]
-      true -> []
+      serves? and is_nil(address) ->
+        [with_port(%{"role" => "serve", "connection" => id}, port)]
+
+      sources? and is_binary(address) ->
+        [with_port(%{"role" => "dial", "connection" => id, "address" => address}, port)]
+
+      true ->
+        []
     end
   end
+
+  defp with_port(assignment, nil), do: assignment
+  defp with_port(assignment, port), do: Map.put(assignment, "port", port)
 
   defp custody_address(tailcat) when is_map(tailcat), do: tailcat[@custody_key]
   defp custody_address(_), do: nil

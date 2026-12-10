@@ -54,8 +54,10 @@ Environment: `MYCELIUM_ENDPOINT` (base URL), `MYCELIUM_GATEWAY_SANDBOX_NAME`
 (the sandbox's own gateway name), optional `MYCELIUM_TOKEN`. Behavior:
 poll on an interval; start one `tailcat` listener per serve assignment and
 check in its address; dial each dial assignment; tear down when assignments
-disappear; exit non-zero after a sustained endpoint outage. 0.1 limitation:
-tunnels are stdio pipes (no port forwarding).
+disappear; exit non-zero after a sustained endpoint outage. A serve
+assignment carrying `port` runs `tailcat serve <port>`; the matching dial
+runs `tailcat <address> <port>`. Portless assignments keep the stdio-pipe
+behavior.
 
 The image contract additionally requires the sandbox policy at
 `/etc/openshell/policy.yaml` (the reference one ships at
@@ -66,4 +68,4 @@ endpoint via `host.openshell.internal` and `/usr/local/bin/tailcat` to reach
 ## Non-goals for 0.1.0
 
 User-facing management endpoints, approval workflows, gateway stop/start,
-connection ports, multi-replica deployments.
+multi-replica deployments.

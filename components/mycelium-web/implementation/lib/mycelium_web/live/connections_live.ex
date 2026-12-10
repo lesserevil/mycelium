@@ -17,7 +17,8 @@ defmodule Mycelium.Web.Live.ConnectionsLive do
     attrs = %{
       "source_id" => params["source_id"] && String.to_integer(params["source_id"]),
       "destination" => destination(params["destination"]),
-      "protocol" => params["protocol"]
+      "protocol" => params["protocol"],
+      "port" => present(params["port"])
     }
 
     case Api.call(socket.assigns.current_user, "connections.create", attrs) do
@@ -65,6 +66,11 @@ defmodule Mycelium.Web.Live.ConnectionsLive do
   end
 
   defp destination(nil), do: nil
+
+  # An empty port field means a portless (stdio) connection.
+  defp present(nil), do: nil
+  defp present(""), do: nil
+  defp present(value), do: String.trim(value)
 
   defp destination(value) do
     case String.split(value, ":", parts: 2) do
@@ -127,15 +133,17 @@ defmodule Mycelium.Web.Live.ConnectionsLive do
           <% end %>
         </select>
         <input type="text" name="protocol" placeholder="protocol" />
+        <input type="text" name="port" placeholder="port (optional)" />
         <button type="submit">Connect</button>
       </form>
       <table>
-        <tr><th>From</th><th>To</th><th>Protocol</th><th>State</th><th>Custody</th><th></th><th></th></tr>
+        <tr><th>From</th><th>To</th><th>Protocol</th><th>Port</th><th>State</th><th>Custody</th><th></th><th></th></tr>
         <%= for connection <- @connections do %>
           <tr>
             <td>{connection["source"]}</td>
             <td>{connection["destination_type"]} #{connection["destination_id"]}</td>
             <td>{connection["protocol"]}</td>
+            <td>{connection["port"]}</td>
             <td>{connection["state"]}</td>
             <td>{custody(connection["tailcat"])}</td>
             <td :if={connection["state"] == "active"}>

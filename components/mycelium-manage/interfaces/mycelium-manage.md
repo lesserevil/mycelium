@@ -59,8 +59,8 @@ unknown operation.
 | `resources.create` | `name`, `kind`, `protocol`, `image`, `agent_id` | policy-allowed: `{"resource": {"id", "name"}, "outcome": "policy_auto"}`; outside policy: `{"approval_id", "outcome": "queued"}` |
 | `resources.update` | `id`, `name`, `kind`, `protocol` | `{"resource": {"id", "name"}, "outcome": "updated"}` |
 | `resources.delete` | `id` | `{"ok": true}` — refuses active connections; cascades like agents.delete |
-| `connections.list` | — | `{"connections": [{"id", "source", "destination_type", "destination_id", "protocol", "state", "tailcat"}]}` |
-| `connections.create` | `source_id`, `destination` (`{"type": "agent"\|"resource", "id"}`), `protocol` | auto: `{"connection": {"id", "state"}, "outcome": "auto"}`; cross-owner: `{"approval_id", "outcome": "queued"}` |
+| `connections.list` | — | `{"connections": [{"id", "source", "destination_type", "destination_id", "protocol", "port", "state", "tailcat"}]}` |
+| `connections.create` | `source_id`, `destination` (`{"type": "agent"\|"resource", "id"}`), `protocol`, optional `port` (1–65535) | auto: `{"connection": {"id", "state"}, "outcome": "auto"}`; cross-owner: `{"approval_id", "outcome": "queued"}` |
 | `connections.state` | `id`, `state` (`"revoked"` \| `"closed"`) | `{"connection": {"id", "state"}}` — active connections only |
 | `connections.delete` | `id` | `{"ok": true}` — refuses active connections; deletes a pending approval referencing the connection |
 | `approvals.list` | — | `{"approvals": [{"id", "kind", "payload", "status", "summary", "decided_by", "decided_at", "inserted_at"}]}` — pending first |

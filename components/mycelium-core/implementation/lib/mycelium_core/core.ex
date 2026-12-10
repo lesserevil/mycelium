@@ -160,18 +160,18 @@ defmodule Mycelium.Core do
           {:ok, Connection.t(), :auto}
           | {:ok, Approval.t(), :queued}
           | {:error, Ecto.Changeset.t()}
-  def connect(from_agent, to_subject, protocol) do
+  def connect(from_agent, to_subject, protocol, port \\ nil) do
     with {:ok, agent} <- resolve_agent(from_agent),
          {:ok, destination} <- resolve_destination(to_subject) do
-      apply_connection_rules(agent, destination, protocol)
+      apply_connection_rules(agent, destination, protocol, port)
     end
   end
 
-  defp apply_connection_rules(agent, {:agent, destination}, _protocol) do
+  defp apply_connection_rules(agent, {:agent, destination}, _protocol, port) do
     if agent.owner_user_id == destination.owner_user_id do
-      {:ok, insert_connection(agent, :agent, destination.id, "a2a", :active), :auto}
+      {:ok, insert_connection(agent, :agent, destination.id, "a2a", :active, port), :auto}
     else
-      connection = insert_connection(agent, :agent, destination.id, "a2a", :requested)
+      connection = insert_connection(agent, :agent, destination.id, "a2a", :requested, port)
 
       {:ok, approval, :queued} =
         insert_approval(%{
@@ -189,11 +189,11 @@ defmodule Mycelium.Core do
     end
   end
 
-  defp apply_connection_rules(agent, {:resource, resource}, _protocol) do
-    {:ok, insert_connection(agent, :resource, resource.id, resource.protocol, :active), :auto}
+  defp apply_connection_rules(agent, {:resource, resource}, _protocol, port) do
+    {:ok, insert_connection(agent, :resource, resource.id, resource.protocol, :active, port), :auto}
   end
 
-  defp insert_connection(agent, destination_type, destination_id, protocol, state) do
+  defp insert_connection(agent, destination_type, destination_id, protocol, state, port) do
     %Connection{}
     |> Connection.changeset(%{
       project_id: agent.project_id,
@@ -201,6 +201,7 @@ defmodule Mycelium.Core do
       destination_type: destination_type,
       destination_id: destination_id,
       protocol: protocol,
+      port: port,
       state: state
     })
     |> Repo.insert!()

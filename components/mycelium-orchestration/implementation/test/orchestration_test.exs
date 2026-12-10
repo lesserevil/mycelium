@@ -249,6 +249,39 @@ defmodule Mycelium.OrchestrationTest do
       Orchestration.pending_assignments(source_sandbox)
   end
 
+  test "port assignments carry the port; portless ones do not" do
+    project = project!()
+    user = bootstrap_user!(project)
+    source = agent!(project, user, "main")
+    source_sandbox = agent_sandbox!(project, source)
+    destination_sandbox = resource_sandbox!(project, source, "db")
+
+    client = fake_client(%{})
+    {:ok, connection, :auto} =
+      Core.connect(source, Repo.get!(Mycelium.Core.Resource, destination_sandbox.subject_id),
+                   "postgres", 5432)
+
+    {:ok, [%{"role" => "serve", "connection" => id, "port" => 5432}]} =
+      Orchestration.pending_assignments(destination_sandbox)
+
+    {:ok, _} = Orchestration.register_check_in(destination_sandbox, :serve, "tcPG", connection: connection.id)
+
+    {:ok, [%{"role" => "dial", "connection" => id, "address" => "tcPG", "port" => 5432}]} =
+      Orchestration.pending_assignments(source_sandbox)
+
+    # A portless connection's assignments carry no port.
+    peer = agent!(project, user, "peer")
+    peer_sandbox = agent_sandbox!(project, peer)
+    {:ok, portless, :auto} = Core.connect(source, peer, "a2a")
+
+    {:ok, [serve]} = Orchestration.pending_assignments(peer_sandbox)
+    assert serve == %{"role" => "serve", "connection" => portless.id}
+    {:ok, _} = Orchestration.register_check_in(peer_sandbox, :serve, "tcP", connection: portless.id)
+    {:ok, dials} = Orchestration.pending_assignments(source_sandbox)
+    portless_dial = Enum.find(dials, &(&1["connection"] == portless.id))
+    refute Map.has_key?(portless_dial, "port")
+  end
+
   test "open_connection refuses non-active connections" do
     project = project!()
     user1 = bootstrap_user!(project)

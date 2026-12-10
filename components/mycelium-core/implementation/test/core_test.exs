@@ -165,6 +165,31 @@ defmodule Mycelium.CoreTest do
     assert connection.state == :active and connection.protocol == "a2a"
   end
 
+  test "connect records an optional destination service port" do
+    project =
+      project!(%{"resource_count_limit" => 1,
+                 "image_allowlist" => ["nvcr.io/nvidia/base/ubuntu:24.04"]})
+
+    user = bootstrap_user!(project)
+    agent = agent!(project, user, "main")
+
+    {:ok, resource, :policy_auto} =
+      Core.request_resource(project, agent, %{"name" => "db", "kind" => "database",
+                                              "protocol" => "postgres",
+                                              "image" => "nvcr.io/nvidia/base/ubuntu:24.04"})
+
+    {:ok, with_port, :auto} = Core.connect(agent, resource, "postgres", 5432)
+    assert with_port.port == 5432
+
+    {:ok, agent_b} = Core.add_agent(project, user, %{"name" => "peer"})
+    {:ok, portless, :auto} = Core.connect(agent, agent_b, "a2a")
+    assert is_nil(portless.port)
+
+    # The port is bounded to real TCP ports.
+    assert %Ecto.InvalidChangesetError{} =
+             catch_error(Core.connect(agent, resource, "postgres", 0))
+  end
+
   test "cross-user agent to agent queues for the destination owner" do
     project = project!()
     user1 = bootstrap_user!(project)

@@ -153,7 +153,12 @@ function in this Component SHALL block domain queries on gateway state.
 path by: scheduling a `serve` assignment for the destination sandbox,
 recording the destination's check-in address in the connection row, and
 scheduling a `dial` assignment carrying that address for the source sandbox.
-The connection's tailcat custody (`connection.tailcat`) SHALL contain the
+Assignments for a port connection SHALL also carry the connection's port:
+the destination's supervisor serves that port (`tailcat serve <port>`) and
+the source's supervisor forwards it (`tailcat <address> <port>`), so a
+client in the source sandbox reaches the destination service at
+`localhost:<port>`. Portless connections remain stdio pipes. The
+connection's tailcat custody (`connection.tailcat`) SHALL contain the
 destination address once learned and SHALL be cleared when the connection
 leaves `active`. Addresses are per-connection ephemeral: a new activation
 generates a new listener and a new address.
@@ -170,6 +175,13 @@ generates a new listener and a new address.
 - **WHEN** the destination owner approves the pending approval
 - **THEN** `open_connection/1` starts the handshake exactly as for
   auto-approved connections
+
+#### Scenario: A port connection carries the port in both assignments
+
+- **WHEN** a connection with a recorded port is active
+- **THEN** the destination's serve assignment and the source's dial
+  assignment both carry that port, and a portless connection's assignments
+  carry none
 
 #### Scenario: Revocation clears custody
 

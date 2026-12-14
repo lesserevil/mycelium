@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Full CRUD in the admin surface: trust-ruled delete/rename for agents,
+  users, and resources and delete for connections, proven live including
+  the ownership and active-connection protections and the cascade rules.
+
 - Connection ports (CONN-001): a connection can carry a destination service
   port; the reference supervisor serves it (`tailcat serve <port>`) and
   forwards it through a local listener bridged into `tailcat <addr> <port>`,

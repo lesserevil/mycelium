@@ -156,4 +156,11 @@ release-visible outcome to `CHANGELOG.md`; Git preserves prior queue states.
 - **Implementation:**
   - [x] Spec the new mutations in mycelium-core's component.md and interface; generate; wire the admin UI pages to them.
 - **Evidence:**
-  - [ ] Live check: deleting an agent with an active connection cascades per the specified rules; a non-owner cannot delete another user's agent.
+  - [x] Live check against the running service (project demo, via the
+        manage HTTP API): alice deleting bob's agent and bob deleting
+        alice's were both refused (422 "must be deleted or renamed by its
+        owner"); deleting an agent with active connections was refused
+        ("revoke or close them first"); after closing them, the owner's
+        delete succeeded and the cascade was confirmed in the database —
+        agent row and its closed connection rows gone, the unrelated
+        active connection untouched.
